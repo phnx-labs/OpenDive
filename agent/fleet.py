@@ -1,12 +1,14 @@
 """
 fleet: the owner's agent sessions, for odrun's fleet commands.
 
-`snapshot()` lists recent sessions (one `sessions` call, about 0.16s) and gives
-each a short ref (A1, A2, ...) so the model can name one in `tell`. The rows go
-into the prompt, so "what are my agents doing" needs no lookup round trip.
+`snapshot()` lists recent sessions (one `sessions` call, about 0.2s) and gives
+each a short ref (A1, A2, ...) so the model can name one in `tell`; `related()`
+searches the last 14 days for the goal's keywords. Both run before the first
+model call and go into the prompt, so a question about current or past work is
+answered without a lookup round trip. (Offering the model a search command
+instead made it stop silently on half the questions it could not answer.)
 
 Commands, one line each, as the model writes them:
-  find "WORDS"             past and current agent work on a topic
   tell REF "TEXT"          message a running agent (typed into its terminal, else its mailbox)
   dispatch DEVICE "TASK"   start a new agent in plan mode on a worker machine (role "worker" in
                            `agents devices`), never the owner's own computer
@@ -21,7 +23,7 @@ from pathlib import Path
 NOISE = ("Generate a concise", "Guardian review")
 NEEDS_YOU = re.compile(r"out of disk|needs? (you|your)|waiting (on|for) you|your call|blocked on you|none (are|is) sent|"
                        r"not sent yet|please run /login|only you can", re.I)
-COMMAND = re.compile(r'^(find\s+"[^"-][^"]*"|tell\s+A\d+\s+"[^"-][^"]*"|dispatch\s+[a-z0-9][a-z0-9-]*\s+"[^"-][^"]*")$')
+COMMAND = re.compile(r'^(tell\s+A\d+\s+"[^"-][^"]*"|dispatch\s+[a-z0-9][a-z0-9-]*\s+"[^"-][^"]*")$')
 LOGS = Path.home() / ".agents/scratch/opendive-dispatch"
 
 
@@ -58,6 +60,20 @@ def launched(proc, log, device):
     return f"launching on {device}, not confirmed after {LAUNCH_WAIT_S}s; log {log}"
 
 
+STOPWORDS = set("is the a an did do does any on of to my me for what whats how has have was were be it its in "
+                "done finish finished progress update status there can could you your our we i are".split())
+
+
+def keywords(goal):
+    """The words of a goal worth searching sessions for."""
+    return " ".join(w for w in re.findall(r"[a-z0-9][a-z0-9-]*", goal.lower()) if w not in STOPWORDS)
+
+
+def rows_text(rows, limit):
+    return "\n".join(f'"{r.get("title") or "untitled"}" {r.get("state") or "?"} on {r.get("machine") or "?"}, last said: '
+                     f'{" ".join((r.get("lastAgentLine") or "").split())[:160]}' for r in rows[:limit])
+
+
 class Fleet:
     def __init__(self, since="6h", limit=20):
         self.since, self.limit, self.refs = since, limit, {}
@@ -85,12 +101,21 @@ class Fleet:
                          f'last said: {last}')
         return "\n".join(lines) or "(no agent sessions in the last " + self.since + ")"
 
+    def related(self, goal, limit=6):
+        """Prompt lines for the last 14 days of sessions matching the goal's keywords, one per title.
+        Searched up front so a question about past work is answered in the first call."""
+        q = keywords(goal)
+        if not q:
+            return ""
+        rows, seen = [], set()
+        for r in sessions("--limit", "60", "--since", "14d", q):
+            if r.get("title") not in seen:
+                seen.add(r.get("title"))
+                rows.append(r)
+        return rows_text(rows, limit) or f"(no sessions mention {q!r})"
+
     def run(self, line):
         """Runs one fleet command line; returns a one-line result for the model."""
-        if m := re.match(r'^find\s+"([^"]+)"$', line):
-            rows = sessions("--limit", "40", "--since", "14d", m[1])[:6]
-            return "; ".join(f'"{r.get("title")}" on {r.get("machine")} ({r.get("state")}): '
-                             f'{" ".join((r.get("lastAgentLine") or "").split())[:120]}' for r in rows) or "nothing found"
         if m := re.match(r'^tell\s+(A\d+)\s+"([^"]+)"$', line):
             r = self.refs.get(m[1])
             if not r:
