@@ -712,7 +712,13 @@ final class App: NSObject, NSApplicationDelegate {
             let said = !((r["said"] as? [String]) ?? []).isEmpty
             say(String(format: "%.1fs", since), linger: said ? 8 : 4)
         } else {
-            say(status == "max_turns" ? "Gave up after 4 tries" : "Stopped: \(status)", linger: 6)
+            let why: String
+            switch status {
+            case "max_turns": why = "Gave up after 4 tries"
+            case "fail the model wrote no command": why = "I can't do that from this screen yet"
+            default: why = "Stopped: \(status)"
+            }
+            say(why, linger: 6)
         }
     }
 
