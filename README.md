@@ -12,8 +12,9 @@ Mac app; OpenDive only measures itself against it.
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > Status: research code. One acting loop works end to end on Calculator,
-> Finder and YouTube in Safari, from typed goals. Voice, live video,
-> the overlay and the safety gates are not built yet. Nothing here
+> Finder and YouTube in Safari, from typed goals. A first menu-bar app adds
+> hold-to-talk voice; live video, the overlay and the safety gates are not
+> built yet. Nothing here
 > controls your Mac until you build it and grant Accessibility permission
 > yourself.
 
@@ -24,6 +25,29 @@ swift build -c release --package-path daemon
 export CEREBRAS_API_KEY=...   # your key; never commit it
 python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
 ```
+
+### Menu-bar app
+
+```bash
+./app/build.sh
+open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
+```
+
+Hold Control+Option+Space, say what you want, and let go. The app in front
+is the one OpenDive acts on. A pill at the top of the screen shows what it
+heard, each command as it runs, and the time from letting go to done.
+Escape twice stops a running request; the menu also takes a typed request.
+
+- Speech becomes text with Apple's recognizer, on device when the Mac
+  supports it (the pill says when it falls back to Apple's servers). The
+  whole goal is sent once you let go; experiment 13 found that faster than
+  acting on partial speech for everything but opening a result.
+- The app keeps one `odrun.py --serve` process and one odax per app warm,
+  so a request pays no process start or TLS setup.
+- macOS asks for Accessibility, Microphone and Speech Recognition on first
+  launch. The build is signed ad hoc, so a rebuild asks again.
+- The key comes from the environment the app is opened with; it is not
+  stored anywhere.
 
 ## Goal
 
@@ -77,8 +101,9 @@ OpenDive asks how close open components can get.
 
 None of these works end to end yet.
 
-- **Voice input:** no speech-to-text path exists. Skydive's head start on
-  long spoken goals comes from acting while the goal is still being spoken.
+- **Voice input:** the menu-bar app's hold-to-talk path is new and not yet
+  timed against Skydive. Skydive's head start on long spoken goals comes from
+  acting while the goal is still being spoken.
 - **Planning from partial input:** `h2h.py --partial` feeds the spoken goal
   word by word at speech pace, as a simulated transcript, and plans while it
   arrives. It opens a video from YouTube results before the sentence ends,

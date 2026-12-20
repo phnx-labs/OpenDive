@@ -33,7 +33,7 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ODAX = ROOT / "daemon/.build/release/odax"
+ODAX = Path(os.environ.get("ODAX_BIN", ROOT / "daemon/.build/release/odax"))
 INVISIBLE = dict.fromkeys(map(ord, "‎‏‪‫‬⁦⁧⁨⁩"))
 
 PROMPT = """You operate the macOS app {app} through its accessibility tree.
@@ -416,8 +416,34 @@ def bench(path, model, effort, repeat, only=None):
     return results
 
 
+def serve(model, effort):
+    """One request per stdin line, JSON {"app": name, "pid": n, "goal": text, "web": bool};
+    one JSON result per stdout line. Action lines go to stderr as they run. The model
+    connection and one odax per (pid, web) stay warm between requests."""
+    daemons = {}
+    try:
+        for line in sys.stdin:
+            try:
+                req = json.loads(line)
+                key = (req["pid"], bool(req.get("web")))
+                odax = daemons.get(key)
+                if odax is None or odax.proc.poll() is not None:
+                    odax = daemons[key] = Odax(str(req["pid"]), f"/tmp/odrun-{os.getpid()}-{len(daemons)}.sock",
+                                               web=key[1])
+                odax.q("refresh")
+                out = run(req["app"], req["goal"], model, effort, odax=odax)
+                del out["final_tree"]
+            except (Exception, SystemExit) as e:
+                out = {"status": f"fail {e}"}
+            print(json.dumps(out), flush=True)
+    finally:
+        for odax in daemons.values():
+            odax.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--serve", action="store_true", help="read JSON requests on stdin, see serve()")
     ap.add_argument("--app")
     ap.add_argument("--task")
     ap.add_argument("--window", help="confine the agent to the window with this title")
@@ -431,6 +457,9 @@ def main():
     if "CEREBRAS_API_KEY" not in os.environ:
         raise SystemExit("run under: secrets exec cerebras.ai -- python3 agent/odrun.py ...")
     MODEL.connect()
+    if a.serve:
+        serve(a.model, a.effort)
+        return
     if a.bench:
         out = bench(a.bench, a.model, a.effort, a.repeat, a.only)
         n = len(out)
