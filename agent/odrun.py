@@ -402,6 +402,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e)
     tree = lambda: odax.render() if odax else ""  # noqa: E731
     if fleet:
+        fleet.goal = goal
         agents, related = POOL.submit(fleet.snapshot), POOL.submit(fleet.related, goal)
         content = FLEET_PROMPT.format(
             app_role=f" and operate the macOS app {app} through its accessibility tree" if app else "",

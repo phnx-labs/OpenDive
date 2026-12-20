@@ -75,8 +75,8 @@ def rows_text(rows, limit):
 
 
 class Fleet:
-    def __init__(self, since="6h", limit=20):
-        self.since, self.limit, self.refs = since, limit, {}
+    def __init__(self, since="6h", limit=20, goal=""):
+        self.since, self.limit, self.refs, self.goal = since, limit, {}, goal
 
     def snapshot(self):
         """Prompt lines for the sessions worth the owner's attention, newest first: live ones
@@ -101,6 +101,12 @@ class Fleet:
                          f'last said: {last}')
         return "\n".join(lines) or "(no agent sessions in the last " + self.since + ")"
 
+    def named(self, ref):
+        """Whether the goal names this agent: a goal keyword in its title. A last line that merely
+        mentions the topic (a manager summarizing another agent) does not count."""
+        title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (self.refs[ref].get("title") or "").lower()))
+        return bool(title & set(keywords(self.goal).split()))
+
     def related(self, goal, limit=6):
         """Prompt lines for the last 14 days of sessions matching the goal's keywords, one per title.
         Searched up front so a question about past work is answered in the first call."""
@@ -120,6 +126,9 @@ class Fleet:
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
+            if not self.named(m[1]):
+                return (f'err not sent: the goal does not name "{r.get("title")}"; ask the owner which agent they mean, '
+                        "by its title")
             sid, dev = r["id"][:8], r.get("machine") or "local"
             typed = subprocess.run(["agents", "send", "--channel", "session", "--to", sid, "--device", dev,
                                     "--text", m[2], "--json"], capture_output=True, text=True, timeout=30)
