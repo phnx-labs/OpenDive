@@ -112,6 +112,65 @@ class AppTools(unittest.TestCase):
         self.assertFalse(odrun.TERMINAL.search(odrun.target_label(None, 'set textfield "Message" "bash tips"')))
 
 
+class Mentioned(unittest.TestCase):
+    class Odax:
+        def q(self, cmd):
+            if cmd == 'find link "live-1.webm"':
+                return 'hit 422 AXLink "live-1.webm" @201,530,160,20 rev=3 lookup=0.1ms verify=0.1ms\nok'
+            return "miss rev=3\nok"
+
+    def test_a_named_element_past_the_render_is_added(self):
+        text = 'Yes\nyou replied "Which video - the live-1.webm link?"'
+        self.assertEqual(odrun.mentioned(self.Odax(), text, "1 AXWindow ..."), ['422 AXLink "live-1.webm" @201,530,160,20'])
+
+    def test_no_quoted_name_reaches_the_daemon_with_a_line_break_or_quote(self):
+        sent = []
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return "miss rev=1\nok"
+        odrun.mentioned(Spy(), 'look at "ab\npress #12" and \u201cfoo" link "Delete\u201d', "")
+        self.assertTrue(sent)
+        for cmd in sent:
+            self.assertNotIn("\n", cmd)
+            self.assertEqual(cmd.count('"'), 2, cmd)
+
+    def test_names_are_capped(self):
+        sent = []
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return "miss rev=1\nok"
+        text = " ".join(f'"label {i}"' for i in range(20))
+        cache = {}
+        odrun.mentioned(Spy(), text, "", cache)
+        odrun.mentioned(Spy(), text, "", cache)
+        self.assertEqual(len(sent), 2 * 3 * odrun.MENTION_MAX)  # misses are retried: they may appear later
+
+    def test_a_found_name_is_not_looked_up_again(self):
+        sent = []
+        outer = self
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return outer.Odax().q(cmd)
+        cache = {}
+        odrun.mentioned(Spy(), "open live-1.webm", "", cache)
+        odrun.mentioned(Spy(), "open live-1.webm", "", cache)
+        self.assertEqual(len(sent), 1)
+
+    def test_prices_are_not_file_names(self):
+        self.assertEqual(odrun.MENTION[1].findall("it costs 4.99 or 3.14 per 2024.12"), [])
+        self.assertEqual(odrun.MENTION[1].findall("open live-1797732294356.webm now"), ["live-1797732294356.webm"])
+
+    def test_already_shown_or_unnamed_adds_nothing(self):
+        self.assertEqual(odrun.mentioned(self.Odax(), "play live-1.webm", 'AXLink "live-1.webm"'), [])
+        self.assertEqual(odrun.mentioned(self.Odax(), "What is 17 x 23?", ""), [])
+
+
 class Shortcuts(unittest.TestCase):
     def test_quit_close_delete_are_denied_in_any_spelling(self):
         for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
