@@ -487,16 +487,10 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
                 status = end
                 break
             elif not reply:
-                # On app runs Inkling sometimes ends with its plan only in its reasoning,
-                # and one nudge recovered 5 of 8 such replies. On fleet runs a nudge
-                # recovered 0 of 2 (asking again with nothing new gets nothing new).
-                if fleet or any(t.get("nudged") for t in turns[:-1]):
-                    status = "empty reply"
-                    break
-                info["nudged"] = True
-                messages.append({"role": "user", "content": "You wrote no command lines. Write them now, "
-                                                            "or `say` a short question if the goal is unclear."})
-                continue
+                # Empty replies came from actions Inkling could only express as a tool call;
+                # with tell and dispatch as API tools they stopped (0 of 8, no nudge needed).
+                status = "empty reply"
+                break
             elif end is None and any(e.get("turn") == turn and "said" in e for e in log) \
                     and not any(e.get("turn") == turn and "cmd" in e for e in log):
                 status = "done"  # answered the question; nothing to run
