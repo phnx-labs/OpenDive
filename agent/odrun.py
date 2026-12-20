@@ -405,8 +405,8 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                                    "dispatch needs a worker name and a task"})
                 continue
             kind, val = "line", line
-        elif end is not None and kind == "line":
-            continue  # after `done` or `check`, only tool calls (sent last) still act
+        elif end is not None and (kind == "line" or end.startswith("fail")):
+            continue  # after `done` or `check`, only tool calls (sent last) still act; after `fail`, nothing
         if kind == "cut_off":
             info["cut_off"] = True
         elif kind == "first_token":
@@ -592,10 +592,13 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             messages += [{"role": "assistant", "content": "\n".join(reply)},
                          {"role": "user", "content": f"{note}Results of your commands:\n{results or '(none ran)'}\n\n"
                                                      f"{updated}Goal: {goal}\nContinue. Same command format."}]
-        if fleet and status == "max_turns" and not any("said" in e for e in log):
-            # Never end in silence: say plainly that it stopped, and the last thing it did.
-            last = next((e["cmd"] for e in reversed(log) if "cmd" in e), None)
-            said = "I couldn't finish that" + (f"; the last thing I did was {last}." if last else ".")
+        acted = [e for e in log if "cmd" in e and not str(e.get("res", "")).startswith("err")]
+        if fleet and status == "max_turns" and not any("said" in e for e in log) \
+                and not any(fleet_mod.COMMAND.match(e["cmd"]) for e in acted):
+            # Never end in silence. Name only a press that worked, in plain words, never typed text.
+            press = next((e["cmd"] for e in reversed(acted) if e["cmd"].startswith("press ")), "")
+            label = press.split('"')[1].split(",")[0].strip()[:40] if press.count('"') >= 2 else ""
+            said = "I couldn't finish that" + (f'; I last pressed "{label}".' if label else ".")
             log.append({"t": round(time.perf_counter() - t0, 3), "said": said})
             if SERVING:
                 print(f'  {time.perf_counter() - t0:6.3f}s say "{said}" -> ok', file=sys.stderr)
