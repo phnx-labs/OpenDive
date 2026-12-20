@@ -99,7 +99,8 @@ Reply with command lines only, one per line, no prose, no code fences:
                             decide before you write one, it is spoken as it streams
   find "WORDS"              search past and current agent work on a topic; results come next turn
   tell REF "TEXT"           message agent REF from the list below, written as the owner would say it
-  dispatch DEVICE "TASK"    start a new agent on a fleet machine (yosemite-s0 to s6, yosemite-m0 to m6), never zion
+  dispatch DEVICE "TASK"    start a new agent on a worker machine the owner names, or one the list
+                            below shows; never the owner's own computer
 {app_commands}  check                     stop and see the results before continuing
   done                      the goal is complete
 Use tell or dispatch only when the goal asks to message an agent or start new work.

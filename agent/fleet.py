@@ -8,7 +8,8 @@ into the prompt, so "what are my agents doing" needs no lookup round trip.
 Commands, one line each, as the model writes them:
   find "WORDS"             past and current agent work on a topic
   tell REF "TEXT"          message a running agent (typed into its terminal, else its mailbox)
-  dispatch DEVICE "TASK"   start a new agent in plan mode on a fleet machine, never the laptop
+  dispatch DEVICE "TASK"   start a new agent in plan mode on a worker machine (role "worker" in
+                           `agents devices`), never the owner's own computer
 """
 
 import json
@@ -21,13 +22,19 @@ NOISE = ("Generate a concise", "Guardian review")
 NEEDS_YOU = re.compile(r"out of disk|needs? (you|your)|waiting (on|for) you|your call|blocked on you|none (are|is) sent|"
                        r"not sent yet|please run /login|only you can", re.I)
 COMMAND = re.compile(r'^(find\s+"[^"]+"|tell\s+A\d+\s+"[^"]+"|dispatch\s+[a-z0-9-]+\s+"[^"]+")$')
-LAPTOP = "zion"
 LOGS = Path.home() / ".agents/scratch/opendive-dispatch"
 
 
 def sessions(*args):
     out = subprocess.run(["sessions", "--all", "--json", *args], capture_output=True, text=True, timeout=30).stdout
     return [r for r in json.loads(out or "[]") if r.get("lastAgentLine") and not (r.get("title") or "").startswith(NOISE)]
+
+
+def workers():
+    """Online machines registered with role "worker"; the owner's interactive computer never is one."""
+    out = subprocess.run(["agents", "devices", "list", "--json"], capture_output=True, text=True, timeout=30).stdout
+    return {d["name"] for d in json.loads(out or "[]")
+            if d.get("role") == "worker" and not d.get("interactive") and (d.get("tailscale") or {}).get("online")}
 
 
 LAUNCH_WAIT_S = 20
@@ -88,7 +95,7 @@ class Fleet:
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
-            sid, dev = r["id"][:8], r.get("machine") or LAPTOP
+            sid, dev = r["id"][:8], r.get("machine") or "local"
             typed = subprocess.run(["agents", "send", "--channel", "session", "--to", sid, "--device", dev,
                                     "--text", m[2], "--json"], capture_output=True, text=True, timeout=30)
             if '"ok":true' in typed.stdout.replace(" ", ""):
@@ -99,8 +106,8 @@ class Fleet:
                 return f'sent: left in the mailbox of "{r.get("title")}" on {dev}, read at its next step'
             return "err not sent: " + (typed.stderr or mailed.stderr or mailed.stdout)[-160:].strip()
         if m := re.match(r'^dispatch\s+([a-z0-9-]+)\s+"([^"]+)"$', line):
-            if m[1] == LAPTOP:
-                return f"err {LAPTOP} is the owner's laptop; pick a fleet machine"
+            if m[1] not in workers():
+                return f"err {m[1]} is not a worker machine; workers: {', '.join(sorted(workers())) or 'none online'}"
             LOGS.mkdir(parents=True, exist_ok=True)
             log = LOGS / f"{int(time.time())}-{m[1]}.log"
             proc = subprocess.Popen(["agents", "run", "claude", m[2], "--mode", "plan", "--device", m[1]],
