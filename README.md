@@ -36,6 +36,7 @@ open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
 Hold Command+Shift+Space, say what you want, and let go. The app in front
 is the one OpenDive acts on. A pill at the top of the screen shows what it
 heard, each command as it runs, and the time from letting go to done.
+Ask a question about what is on screen and the answer appears in the pill.
 Escape twice stops a running request; the menu also takes a typed request.
 
 - Speech becomes text with Apple's recognizer, on device when the Mac

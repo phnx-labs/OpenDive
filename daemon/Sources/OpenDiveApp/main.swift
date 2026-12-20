@@ -309,7 +309,13 @@ final class App: NSObject, NSApplicationDelegate {
         }
 
         listener.onPartial = { [weak self] text in self?.say("Listening: \(text)") }
-        runner.onAction = { [weak self] cmd in self?.say("· \(cmd)") }
+        runner.onAction = { [weak self] cmd in
+            if cmd.hasPrefix("say \""), cmd.hasSuffix("\"") {
+                self?.say(String(cmd.dropFirst(5).dropLast()))
+            } else {
+                self?.say("· \(cmd)")
+            }
+        }
         runner.onResult = { [weak self] r in self?.finished(r) }
         runner.onExit = { [weak self] why in self?.say("Stopped: \(why)", linger: 6) }
         HotKey.onDown = { [weak self] in self?.startListening() }
@@ -371,10 +377,11 @@ final class App: NSObject, NSApplicationDelegate {
         let status = r["status"] as? String ?? "?"
         let since = Date().timeIntervalSince(released)
         if status == "done" {
+            let said = !((r["said"] as? [String]) ?? []).isEmpty
             say(String(format: "Done in %.2fs (model and actions %.2fs)", since,
-                       r["total_s"] as? Double ?? 0), linger: 5)
+                       r["total_s"] as? Double ?? 0), linger: said ? 12 : 5)
         } else {
-            say("Stopped: \(status)", linger: 6)
+            say(status == "max_turns" ? "Gave up after 4 tries" : "Stopped: \(status)", linger: 6)
         }
     }
 

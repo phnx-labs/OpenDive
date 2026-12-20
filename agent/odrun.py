@@ -45,6 +45,8 @@ Reply with command lines only, one per line, no prose, no code fences:
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return; drop
                             `enter` to type without submitting
+  say "TEXT"                answer the user in one or two sentences, for a goal
+                            that is a question about what the tree shows
   expect "TEXT"             text that must appear in the tree once the goal is met
   check                     stop and show me the updated tree before continuing
   done                      the goal is complete
@@ -246,6 +248,7 @@ def stream_lines(messages, model, effort, max_tokens, endpoint=MODEL, stop=None)
 CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za-z]+\s+"[^"]*")\s+"[^"]*"(\s+enter)?)$')
 SPACED_ROLE = re.compile(r'^(press|set|type)\s+([A-Za-z]+(?: [A-Za-z]+)+)\s+"')  # `text field "x"` means textField
 EXPECT = re.compile(r'^expect\s+"(.*)"$')
+SAY = re.compile(r'^say\s+"(.*)"$')
 
 
 def norm(s):
@@ -278,6 +281,11 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                 line = f'{m[1]} {m[2].replace(" ", "")} "' + line[m.end():]
             if m := EXPECT.match(line):
                 expect = m[1]
+            elif m := SAY.match(line):
+                now = time.perf_counter()
+                log.append({"t": round(now - t0, 3), "turn": turn, "said": m[1]})
+                if verbose:
+                    print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
             elif CMD.match(line):
                 res = (odax.q(line).splitlines() or ["err no reply from odax"])[0]
                 now = time.perf_counter()
@@ -341,6 +349,9 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
         for turn in range(first, first + max_turns):
             reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose)
             turns.append(info)
+            if not reply:
+                status = "fail the model wrote no command"
+                break
             odax.q("settle 30")
             tree = odax.render()
             note = ""
@@ -363,7 +374,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     return {"app": app, "goal": goal, "model": model, "effort": effort, "status": status,
             "total_s": round(total, 3),
             "first_action_s": actions[0]["t"] if actions else None,
-            "actions": len(actions), "early_actions": early, "turns": turns, "log": log, "final_tree": final}
+            "actions": len(actions), "early_actions": early, "said": [e["said"] for e in log if "said" in e], "turns": turns, "log": log, "final_tree": final}
 
 
 def daemon_for(task, daemons, prefix):
