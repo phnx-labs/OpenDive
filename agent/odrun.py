@@ -367,6 +367,26 @@ def app_tool_line(name, arguments):
 
 
 # A command typed into a terminal runs with the owner's shell: never from a model line.
+MENTION = re.compile(r'"([^"]{3,80})"|\u201c([^\u201d]{3,80})\u201d|\b([\w-]*\d[\w.-]*\.[a-z0-9]{2,5})\b', re.I)
+
+
+def mentioned(odax, text, shown):
+    """Tree lines for things the goal or context names (a quoted label, a file name) that the
+    budgeted render left out: a large app tree can push the very link the owner means past it."""
+    out = []
+    for m in MENTION.finditer(text or ""):
+        name = next(g for g in m.groups() if g)
+        if name in shown:
+            continue
+        hit = next((h for q in (f'find link "{name}"', f'find button "{name}"', f'find "{name}"')
+                    if (h := (odax.q(q).splitlines() or [""])[0]).startswith("hit ")), "")
+        if hit:
+            line = hit[4:].split(" rev=")[0]
+            if line not in out:
+                out.append(line)
+    return out
+
+
 def target_label(odax, line):
     """The label of a set/type target: quoted in `ROLE "LABEL"` form, looked up for `#REF`."""
     tok = line.split(None, 2)
@@ -518,7 +538,12 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
         t0 = time.perf_counter()
     early = sum(1 for e in log if "cmd" in e)
     ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e)
-    tree = lambda: odax.render() if odax else ""  # noqa: E731
+    def tree():
+        if not odax:
+            return ""
+        shown = odax.render()
+        extra = mentioned(odax, f"{goal}\n{context}", shown)
+        return shown + ("\nAlso on screen, named in the request:\n" + "\n".join(extra) if extra else "")
     if fleet:
         fleet.start(goal)
         agents, related = POOL.submit(fleet.snapshot), POOL.submit(fleet.related, goal)

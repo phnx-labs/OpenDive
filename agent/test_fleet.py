@@ -112,6 +112,22 @@ class AppTools(unittest.TestCase):
         self.assertFalse(odrun.TERMINAL.search(odrun.target_label(None, 'set textfield "Message" "bash tips"')))
 
 
+class Mentioned(unittest.TestCase):
+    class Odax:
+        def q(self, cmd):
+            if cmd == 'find link "live-1.webm"':
+                return 'hit 422 AXLink "live-1.webm" @201,530,160,20 rev=3 lookup=0.1ms verify=0.1ms\nok'
+            return "miss rev=3\nok"
+
+    def test_a_named_element_past_the_render_is_added(self):
+        text = 'Yes\nyou replied "Which video - the live-1.webm link?"'
+        self.assertEqual(odrun.mentioned(self.Odax(), text, "1 AXWindow ..."), ['422 AXLink "live-1.webm" @201,530,160,20'])
+
+    def test_already_shown_or_unnamed_adds_nothing(self):
+        self.assertEqual(odrun.mentioned(self.Odax(), "play live-1.webm", 'AXLink "live-1.webm"'), [])
+        self.assertEqual(odrun.mentioned(self.Odax(), "What is 17 x 23?", ""), [])
+
+
 class Shortcuts(unittest.TestCase):
     def test_quit_close_delete_are_denied_in_any_spelling(self):
         for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
