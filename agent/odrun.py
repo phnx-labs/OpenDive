@@ -24,6 +24,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -36,7 +38,7 @@ from pathlib import Path
 import fleet as fleet_mod
 
 ROOT = Path(__file__).resolve().parent.parent
-ODAX = ROOT / "daemon/.build/release/odax"
+ODAX = Path(os.environ.get("ODAX_BIN", ROOT / "daemon/.build/release/odax"))
 INVISIBLE = dict.fromkeys(map(ord, "‎‏‪‫‬⁦⁧⁨⁩"))
 
 PROMPT = """You operate the macOS app {app} through its accessibility tree.
@@ -49,11 +51,15 @@ Reply with command lines only, one per line, no prose, no code fences:
                             `enter` to type without submitting
   key SHORTCUT              press a keyboard shortcut in the app, e.g. key cmd+t, key escape
   open "URL"                open a web address in the app; a browser puts it in a new tab by itself
+  say "TEXT"                reply to a question in one short sentence of 15
+                            words or fewer, or say the screen does not show
+                            it; then `done`
   expect "TEXT"             text that must appear in the tree once the goal is met
   check                     stop and show me the updated tree before continuing
   done                      the goal is complete
   fail REASON               the goal cannot be done
 Copy ROLE without the AX prefix and LABEL exactly as the tree shows it.
+Never reply with nothing: if the goal is unclear, `say` a short question back.
 Plan every press needed for the goal in this one reply, in order. Commands run
 the instant each line arrives, and the app reacts exactly as it would to a
 person pressing the same controls. Before `done`, give one `expect` line with
@@ -96,8 +102,9 @@ Words heard so far: {heard}"""
 
 FLEET_PROMPT = """You are the owner's agent: you manage their AI agent sessions{app_role}.
 Reply with command lines only, one per line, no prose, no code fences:
-  say "TEXT"                a short spoken sentence for the owner: the answer, or what you did;
-                            at most two `say` lines, name agents by title and machine, never by ref;
+  say "TEXT"                one short spoken sentence for the owner, 15 words or fewer: the
+                            answer, or what you did; only one `say` line; name agents by short
+                            title, never by ref;
                             decide before you write one, it is spoken as it streams
   tell REF "TEXT"           message agent REF from the list below, written as the owner would say it
   dispatch DEVICE "TASK"    start a new agent on a worker machine the owner names, or one the list
@@ -201,6 +208,7 @@ class Odax:
     def close(self):
         self.proc.terminate()
         self.proc.wait()
+        Path(self.sock).unlink(missing_ok=True)
 
 
 class Endpoint:
@@ -233,6 +241,7 @@ class Endpoint:
 
 
 MODEL = Endpoint()
+SERVING = False  # set by serve(): stdout carries one JSON result per request, so `say` goes to stderr
 LISTEN = Endpoint()  # partial-goal calls, so cutting one off never costs MODEL a reconnect
 
 
@@ -287,6 +296,7 @@ CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za
                  r'|key\s+[a-z0-9+\-=\[\];\',./`\\]+|open\s+"https?://[^"\s]+")$')
 SPACED_ROLE = re.compile(r'^(press|set|type)\s+([A-Za-z]+(?: [A-Za-z]+)+)\s+"')  # `text field "x"` means textField
 EXPECT = re.compile(r'^expect\s+"(.*)"$')
+SAY = re.compile(r'^say\s+"(.*)"$')
 
 
 def norm(s):
@@ -294,7 +304,6 @@ def norm(s):
     return clean(s).replace(",", "").replace(" ", "").replace("−", "-").lower()
 
 
-SAY = re.compile(r'^say\s+"(.*)"$')
 # Shortcuts that quit, close or delete: a model line naming one never reaches the app.
 MODIFIER = {"command": "cmd", "option": "opt", "alt": "opt", "control": "ctrl"}
 
@@ -339,13 +348,21 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
             if fleet and (m := SAY.match(line)):
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "said": m[1]})
-                print(m[1], flush=True)
+                if SERVING:
+                    print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
+                else:
+                    print(m[1], flush=True)
             elif fleet and fleet_mod.COMMAND.match(line):
                 entry = {"t": round(time.perf_counter() - t0, 3), "turn": turn, "cmd": line}
                 entry["future"] = POOL.submit(fleet.run, line)
                 log.append(entry)
             elif m := EXPECT.match(line):
                 expect = m[1]
+            elif m := SAY.match(line):
+                now = time.perf_counter()
+                log.append({"t": round(now - t0, 3), "turn": turn, "said": m[1]})
+                if verbose:
+                    print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
             elif odax and CMD.match(line):
                 denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
                 res = "err this shortcut quits, closes or deletes; not sent" if denied else \
@@ -402,10 +419,11 @@ def listen(app, feed, odax, model, effort, max_tokens, t0, log, turns, verbose):
 
 
 def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, window=None, verbose=True, feed=None,
-        fleet=None):
+        fleet=None, context=""):
     """With a feed, `goal` is ignored: the goal is feed.goal, and t0 (every reported time)
     is when its last word is spoken. With a fleet, the prompt lists the owner's agent
-    sessions and fleet commands are allowed; `app` may then be None."""
+    sessions and fleet commands are allowed; `app` may then be None. `context` (the previous
+    exchange) goes into the prompt but not into the fleet's goal keywords."""
     own = odax is None and app is not None
     odax = odax or (Odax(app, f"/tmp/odrun-{os.getpid()}.sock", window) if app else None)
     log, turns, status = [], [], "max_turns"
@@ -423,12 +441,22 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     if fleet:
         fleet.goal = goal
         agents, related = POOL.submit(fleet.snapshot), POOL.submit(fleet.related, goal)
+        try:
+            agents_now, related_now = agents.result(), related.result()
+        except Exception as e:  # a broken `sessions` or `agents` must not sink an app request
+            if not app:
+                raise
+            print(f"fleet unavailable: {e}", file=sys.stderr)
+            fleet, agents_now, related_now = None, "", ""
+    if fleet:
         content = FLEET_PROMPT.format(
             app_role=f" and operate the macOS app {app} through its accessibility tree" if app else "",
-            app_commands=APP_COMMANDS.format(app=app) if app else "", agents=agents.result(), related=related.result(),
+            app_commands=APP_COMMANDS.format(app=app) if app else "", agents=agents_now, related=related_now,
             app_tree=f"\n{app} tree (each line is `REF ROLE \"LABEL\" @X,Y,W,H`):\n{tree()}\n" if app else "", goal=goal)
     else:
         content = PROMPT.format(app=app, tree=tree(), goal=goal)
+    if context:
+        content += f"\n\n{context}"  # after the static instructions, so their prefix stays cacheable
     if ran:
         content += (f"\n\nWhile you listened to the goal, these commands already ran:\n{ran}\n"
                     "The tree above shows the state after them. Do not repeat them; continue from here.")
@@ -449,8 +477,16 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
                 status = end
                 break
             elif not reply:
-                status = "empty reply"  # asking again with nothing new gets nothing new
-                break
+                # On app runs Inkling sometimes ends with its plan only in its reasoning,
+                # and one nudge recovered 5 of 8 such replies. On fleet runs a nudge
+                # recovered 0 of 2 (asking again with nothing new gets nothing new).
+                if fleet or any(t.get("nudged") for t in turns[:-1]):
+                    status = "empty reply"
+                    break
+                info["nudged"] = True
+                messages.append({"role": "user", "content": "You wrote no command lines. Write them now, "
+                                                            "or `say` a short question if the goal is unclear."})
+                continue
             elif end is None and any(e.get("turn") == turn and "said" in e for e in log) \
                     and not any(e.get("turn") == turn and "cmd" in e for e in log):
                 status = "done"  # answered the question; nothing to run
@@ -527,8 +563,64 @@ def bench(path, model, effort, repeat, only=None):
     return results
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def serve(model, effort):
+    """One request per stdin line, JSON {"app": name, "pid": n, "goal": text, "web": bool,
+    "fleet": bool (also manage agent sessions), "context": text before the prompt};
+    one JSON result per stdout line. Action lines go to stderr as they run. The model
+    connection and one odax per (pid, web) stay warm between requests."""
+    global SERVING
+    SERVING = True
+    fl = None
+    daemons = {}
+    def stop(*_):
+        raise KeyboardInterrupt  # not caught per request, so the loop ends and `finally` closes every odax
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        for line in sys.stdin:
+            try:
+                for (pid, web), old in list(daemons.items()):
+                    if not pid_alive(pid):
+                        old.close()
+                        del daemons[(pid, web)]
+                req = json.loads(line)
+                key = (req["pid"], bool(req.get("web")))
+                odax = daemons.get(key)
+                if odax is None or odax.proc.poll() is not None:
+                    sock = f"/tmp/odrun-{os.getpid()}-{key[0]}{'-web' if key[1] else ''}.sock"
+                    odax = daemons[key] = Odax(str(key[0]), sock, web=key[1])
+                odax.q("refresh")
+                # Agent sessions need the private `sessions` and `agents` CLIs; without
+                # them a request is a plain app request.
+                use_fleet = req.get("fleet") and shutil.which("sessions") and shutil.which("agents")
+                if use_fleet and fl is None:
+                    fl = fleet_mod.Fleet()
+                out = run(req["app"], req["goal"], model, effort, odax=odax, fleet=fl if use_fleet else None,
+                          context=req.get("context", ""))
+                del out["final_tree"]
+            except (Exception, SystemExit) as e:
+                out = {"status": f"fail {e}"}
+            print(json.dumps(out), flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for odax in daemons.values():
+            odax.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--serve", action="store_true", help="read JSON requests on stdin, see serve()")
     ap.add_argument("--app", help="the Mac app to operate; optional with --fleet")
     ap.add_argument("--fleet", action="store_true", help="also manage agent sessions (implied without --app)")
     ap.add_argument("--task")
@@ -543,6 +635,9 @@ def main():
     if "CEREBRAS_API_KEY" not in os.environ:
         raise SystemExit("run under: secrets exec cerebras.ai -- python3 agent/odrun.py ...")
     MODEL.connect()
+    if a.serve:
+        serve(a.model, a.effort)
+        return
     if a.bench:
         out = bench(a.bench, a.model, a.effort, a.repeat, a.only)
         n = len(out)

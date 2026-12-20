@@ -12,8 +12,9 @@ Mac app; OpenDive only measures itself against it.
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > Status: research code. One acting loop works end to end on Calculator,
-> Finder and YouTube in Safari, from typed goals. Voice, live video,
-> the overlay and the safety gates are not built yet. Nothing here
+> Finder and YouTube in Safari, from typed goals. A first menu-bar app adds
+> hold-to-talk voice; live video, the overlay and the safety gates are not
+> built yet. Nothing here
 > controls your Mac until you build it and grant Accessibility permission
 > yourself.
 
@@ -24,6 +25,43 @@ swift build -c release --package-path daemon
 export CEREBRAS_API_KEY=...   # your key; never commit it
 python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
 ```
+
+### Menu-bar app
+
+```bash
+./app/build.sh
+open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
+```
+
+Hold Command+Shift+Space, say what you want, and let go. Or tap it once to
+listen all the time: every pause after you speak is a request, until you tap
+it again or press Escape twice. The app in front
+is the one OpenDive acts on. A pill at the top of the screen shows what it
+heard, each command as it runs, and the time from letting go to done.
+Ask a question about what is on screen and the answer appears in the pill.
+Escape twice stops a running request; the menu also takes a typed request.
+
+- Speech becomes text with Apple's recognizer, on device when the Mac
+  supports it (the pill says when it falls back to Apple's servers). The
+  whole goal is sent once you let go; experiment 13 found that faster than
+  acting on partial speech for everything but opening a result.
+- The app keeps one `odrun.py --serve` process and one odax per running app warm,
+  so a request pays no process start or TLS setup.
+- macOS asks for Accessibility, Microphone and Speech Recognition on first
+  launch. The build is signed ad hoc, so a rebuild asks again, unless you
+  set `SIGN_ID` to your own code-signing identity.
+- The key comes from the environment the app is opened with; it is not
+  stored anywhere. `open --env` puts it on that one command line, so it is
+  briefly visible in the process list.
+- Escape twice stops a request, but the app in front also receives those
+  Escape presses.
+- With the private `sessions` and `agents` CLIs installed, requests can also
+  read and message your agent sessions; without them they only act on the
+  app in front. Escape twice cannot recall a message or task already sent to
+  an agent.
+- Each step (what was heard, every command and result) is appended to
+  `~/Library/Logs/OpenDive/opendive.log`, on this Mac only. Delete the file
+  to clear it.
 
 ## Goal
 
@@ -77,7 +115,10 @@ OpenDive asks how close open components can get.
   app's tree. Contestants: `odrun` (OpenDive), `computer` (computer-cli's
   `computer run`, Calculator and Finder only), `skydive` (the ChatGPT app,
   goal spoken with `say`) and `manual` (a person gives any agent the goal).
-- **Input is typed text** (`--task` or a task file). There is no voice path.
+- **Input:** typed text (`--task` or a task file) on the command line; the
+  menu-bar app adds speech (Apple's recognizer) and sends it to
+  `odrun.py --serve`, which reads one JSON request per line on stdin and
+  writes one JSON result per line.
 - **Managing your agents** (`--fleet`, implied without `--app`, `agent/fleet.py`):
   before the first model call, OpenDive reads a live list of your agent
   sessions (running or idle ones and any that need you, one per title) and
@@ -99,8 +140,9 @@ OpenDive asks how close open components can get.
 
 None of these works end to end yet.
 
-- **Voice input:** no speech-to-text path exists. Skydive's head start on
-  long spoken goals comes from acting while the goal is still being spoken.
+- **Voice input:** the menu-bar app's hold-to-talk path is new and not yet
+  timed against Skydive. Skydive's head start on long spoken goals comes from
+  acting while the goal is still being spoken.
 - **Planning from partial input:** `h2h.py --partial` feeds the spoken goal
   word by word at speech pace, as a simulated transcript, and plans while it
   arrives. It opens a video from YouTube results before the sentence ends,
@@ -196,7 +238,7 @@ model, harness, or code.
 | Piece | Skydive | OpenDive today | OpenDive planned |
 |---|---|---|---|
 | Seeing | Continuous live desktop video | Pruned Accessibility tree from odax | Sampled frames, 2 to 5 fps, plus the AX tree |
-| Hearing | Raw audio tokens, no STT step | Typed text only | Separate fast STT, streamed in parallel |
+| Hearing | Raw audio tokens, no STT step | Typed text, or Apple speech recognition in the menu-bar app | Separate fast STT, streamed in parallel |
 | Acting | Continuous action and overlay stream | Semantic AX commands, streamed line by line | Plus overlay events over WebSocket |
 | Model | GPT-6.1 Terra (closed) | Inkling 2 Small via Cerebras | Inkling 2 Small or Mini (Apache 2.0 weights), Cerebras or self-hosted |
 | Safety | Two-stage internal-activation probes plus a reasoning monitor | Window scoping for finds and presses only; a research harness, not a sandbox | Action classifier, confirmation gates, action log |
