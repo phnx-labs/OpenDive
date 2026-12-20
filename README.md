@@ -79,8 +79,12 @@ None of these works end to end yet.
 
 - **Voice input:** no speech-to-text path exists. Skydive's head start on
   long spoken goals comes from acting while the goal is still being spoken.
-- **Planning from partial input:** acting on a goal as it streams in,
-  spoken or typed, instead of waiting for the whole goal.
+- **Planning from partial input:** `h2h.py --partial` feeds the spoken goal
+  word by word at speech pace, as a simulated transcript, and plans while it
+  arrives. It opens a video from YouTube results before the sentence ends,
+  but is slower than the typed path everywhere else and fails the pause
+  toggle (experiment 13). Opt in only; the default path waits for the
+  whole goal.
 - **Live screen video:** `odstream` is a dry-run sketch. It captures with
   ScreenCaptureKit (or a synthetic source) into hardware H.264 with no B
   frames, gates frames to a model cadence, and parses and fence-checks
@@ -100,7 +104,7 @@ None of these works end to end yet.
 ## Benchmarks
 
 Full method, raw results and every caveat are in
-[experiments/README.md](experiments/README.md) (experiments 1 to 12). In
+[experiments/README.md](experiments/README.md) (experiments 1 to 13). In
 short: on these tasks OpenDive's worst runs stay close to its median, it
 missed one of nine Finder runs, and per-task results against Skydive are
 mixed.
@@ -125,6 +129,14 @@ mixed.
   Skydive opens a video from results within 0.26s of speech ending
   (OpenDive 1.00s) and goes home sooner (1.42s against 1.76s). Search is
   level.
+- **Planning while the goal is spoken** (experiment 13, opt-in
+  `--partial`, same Mac mini): the goal arrives word by word at speech pace
+  plus an assumed 0.3s recognizer delay, and the clock starts when the last
+  word is spoken, as Skydive's does. Opening a video finished before the
+  sentence ended in 3 of 3 runs (Skydive 0.13s). Elsewhere it was slower:
+  Calculator 18/18 at p50 1.33s against 0.58s typed and 0.64s for Skydive,
+  YouTube 9/12 at p50 1.45s, with all three pause runs failing on the
+  toggle. It costs about 5 to 9 times the tokens of a typed run.
 
 Read these with the caveats:
 
@@ -270,7 +282,7 @@ executes locally, which is what `agent/odrun.py` does.
 - [x] Multi-command plans per model call, streamed and executed line by line (`agent/odrun.py`)
 - [x] Keystrokes to one app's process for web fields, and web content via `--web` (`odax type`)
 - [x] computer-cli and Skydive head to head on the same tasks and stopwatch (`agent/h2h.py`, experiments 9 to 12)
-- [ ] Plan from partial input (streamed speech or keystrokes) to match Skydive acting mid-sentence
+- [ ] Plan from partial input (streamed speech or keystrokes) to match Skydive acting mid-sentence: first try in experiment 13, wins only on goals that finish early
 - [ ] Live capture (Screen Recording grant) and a real frame sampler, then WebRTC or WebSocket transport
 - [ ] WebSocket action and overlay channel, plus the transparent overlay window
 - [ ] Streaming STT voice path, mid-task steering

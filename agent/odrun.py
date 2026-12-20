@@ -10,6 +10,11 @@ stream its reply, and execute each command line through a warm `odax serve
     secrets exec cerebras.ai -- python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
     secrets exec cerebras.ai -- python3 agent/odrun.py --bench agent/testdata/tasks.json
 
+With a GoalFeed the goal arrives word by word, the way a streaming transcript
+of speech does. While it arrives, each call sees the words so far, runs the
+steps they already call for that are easy to undo, and `wait`s for more; the
+call after the last word plans the rest as usual.
+
 Timings per run: model time to first command, first action, and total wall
 from goal submit to `done`. `--bench` also checks each task's expected text
 in the final AX render, independently of what the model claims.
@@ -55,6 +60,72 @@ Tree:
 {tree}
 
 Goal: {goal}"""
+
+# The partial prompt opens with the tree, so the calls made while one goal is
+# being spoken share a cached prefix.
+PARTIAL = """You operate the macOS app {app} through its accessibility tree.
+Each tree line is `REF ROLE "LABEL" @X,Y,W,H`.
+
+Tree:
+{tree}
+
+The user is still speaking their goal. Start on it now, the way a person
+who is listening would: write the commands the words so far already call for,
+continuing from what already ran, then a final line `wait`. Act on the most
+likely meaning when a step is easy to undo, such as pressing a key, opening an
+item or going to a page. Hold anything later words could change: never finish
+a number, a word or a search text that more words could extend, and never
+submit, send, delete, buy or confirm anything. If nothing is clear yet, write
+only `wait`.
+Command lines, one per line, no prose:
+  press ROLE "LABEL"
+  set ROLE "LABEL" "TEXT"
+  type ROLE "LABEL" "TEXT"
+Copy ROLE without the AX prefix and LABEL exactly as the tree shows it.
+
+Commands already run for this goal:
+{ran}
+
+Words heard so far: {heard}"""
+
+
+class GoalFeed:
+    """A goal that arrives word by word. A word arrives `lag` seconds after `say` would
+    finish speaking it: each prefix of the goal is timed by speaking it on its own."""
+
+    def __init__(self, goal, lag=0.0):
+        self.goal, self.lag, self.t0, self.steps = goal, lag, None, []
+        at = 0
+        for w in goal.split():
+            at = goal.index(w, at) + len(w)
+            self.steps.append((speech_seconds(goal[:at]), goal[:at]))
+        self.duration = self.steps[-1][0]
+
+    def start(self):
+        if self.t0 is None:
+            self.t0 = time.perf_counter()
+
+    @property
+    def ends(self):
+        """When the last word has been spoken, the clock start Skydive gets."""
+        return self.t0 + self.duration
+
+    def heard(self):
+        now = time.perf_counter() - self.t0
+        return next((text for t, text in reversed(self.steps) if t + self.lag <= now), "")
+
+    def complete(self):
+        return time.perf_counter() - self.t0 >= self.duration + self.lag
+
+
+def speech_seconds(text):
+    """How long `say` takes to speak text, the voice the Skydive contestant hears."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out = f"{d}/goal.aiff"
+        subprocess.run(["say", "-o", out, text], check=True)
+        info = subprocess.run(["afinfo", out], capture_output=True, text=True, check=True).stdout
+    return float(re.search(r"estimated duration: ([\d.]+)", info)[1])
 
 
 def clean(s):
@@ -120,19 +191,24 @@ class Endpoint:
 
 
 MODEL = Endpoint()
+LISTEN = Endpoint()  # partial-goal calls, so cutting one off never costs MODEL a reconnect
 
 
-def stream_lines(messages, model, effort, max_tokens):
-    """Yields (event, payload): ('first_token', t), ('line', text), ('usage', dict)."""
+def stream_lines(messages, model, effort, max_tokens, endpoint=MODEL, stop=None):
+    """Yields (event, payload): ('first_token', t), ('line', text), ('usage', dict), and
+    ('cut_off', None) last if `stop()` turned true, after dropping the connection."""
     body = {"model": model, "messages": messages, "temperature": 0, "stream": True,
             "max_completion_tokens": max_tokens, "stream_options": {"include_usage": True}}
     if effort:
         body["reasoning_effort"] = effort
     payload = json.dumps(body).encode()
-    buf, seen_token = "", False
-    r = MODEL.post(payload)
+    buf, seen_token, cut = "", False, False
+    r = endpoint.post(payload)
     try:
         for raw in r:
+            if stop and stop():
+                cut = True
+                break
             raw = raw.decode().strip()
             if not raw.startswith("data:"):
                 continue
@@ -152,10 +228,16 @@ def stream_lines(messages, model, effort, max_tokens):
                     line, buf = buf.split("\n", 1)
                     yield "line", line
     finally:
-        # Read to the end of the chunked body, even after an early `done`,
-        # so the kept-alive connection is clean for the next turn.
-        r.read()
-    if buf.strip():
+        if cut:
+            endpoint.conn.close()
+            endpoint.conn = None
+        else:
+            # Read to the end of the chunked body, even after an early `done`,
+            # so the kept-alive connection is clean for the next turn.
+            r.read()
+    if cut:
+        yield "cut_off", None
+    elif buf.strip():
         yield "line", buf
 
 
@@ -169,48 +251,93 @@ def norm(s):
     return clean(s).replace(",", "").replace(" ", "").replace("−", "-").lower()
 
 
-def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, window=None, verbose=True):
+def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpoint=MODEL, stop=None):
+    """Streams one reply, running each command line the moment it is complete.
+    `stop()` turning true cuts the reply off; its remaining lines never run.
+    Returns (reply lines, ending line or None, expect text or None, turn info)."""
+    ts = time.perf_counter()
+    reply, end, expect, info = [], None, None, {"turn": turn}
+    for kind, val in stream_lines(messages, model, effort, max_tokens, endpoint, stop):
+        if kind == "cut_off":
+            info["cut_off"] = True
+        elif kind == "first_token":
+            info["first_token_s"] = round(val - ts, 3)
+        elif kind == "usage":
+            info["usage"] = {k: val.get(k) for k in ("prompt_tokens", "completion_tokens")}
+            info["cached_tokens"] = (val.get("prompt_tokens_details") or {}).get("cached_tokens")
+            info["reasoning_tokens"] = (val.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            info["server_s"] = (val.get("time_info") or {}).get("total_time")
+        else:
+            line = val.strip().strip("`").strip()
+            if not line:
+                continue
+            reply.append(line)
+            if m := SPACED_ROLE.match(line):
+                line = f'{m[1]} {m[2].replace(" ", "")} "' + line[m.end():]
+            if m := EXPECT.match(line):
+                expect = m[1]
+            elif CMD.match(line):
+                res = (odax.q(line).splitlines() or ["err no reply from odax"])[0]
+                now = time.perf_counter()
+                log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
+                if verbose:
+                    print(f"  {now - t0:6.3f}s {line} -> {res}", file=sys.stderr)
+            elif line in ("done", "check", "wait") or line.startswith("fail"):
+                end = line
+                info["decided_s"] = round(time.perf_counter() - ts, 3)
+                break
+            else:
+                log.append({"t": round(time.perf_counter() - t0, 3), "ignored": line})
+    info["turn_s"] = round(time.perf_counter() - ts, 3)
+    info["reply"] = reply
+    return reply, end, expect, info
+
+
+def listen(app, feed, odax, model, effort, max_tokens, t0, log, turns, verbose):
+    """Plans from the words heard so far until the feed ends: one call at a time, each on the
+    newest words and the current tree. Returns the next turn number."""
+    turn, last = 0, ""
+    while not feed.complete():
+        heard = feed.heard()
+        if len(heard.split()) < 2 or heard == last:
+            time.sleep(0.01)
+            continue
+        last = heard
+        ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e) or "(none)"
+        prompt = PARTIAL.format(app=app, heard=f"\"{heard}\"", ran=ran, tree=odax.render())
+        *_, info = act([{"role": "user", "content": prompt}], odax, model, effort, max_tokens, t0, turn, log,
+                       verbose, endpoint=LISTEN, stop=feed.complete)
+        info["heard"] = heard
+        turns.append(info)
+        turn += 1
+        odax.q("settle 30")
+    return turn
+
+
+def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, window=None, verbose=True, feed=None):
+    """With a feed, `goal` is ignored: the goal is feed.goal, and t0 (every reported time)
+    is when its last word is spoken."""
     own = odax is None
     odax = odax or Odax(app, f"/tmp/odrun-{os.getpid()}.sock", window)
-    t0 = time.perf_counter()
     log, turns, status = [], [], "max_turns"
-    first_action = None
-    messages = [{"role": "user", "content": PROMPT.format(app=app, tree=odax.render(), goal=goal)}]
+    first = 0
+    if feed:
+        goal = feed.goal
+        feed.start()
+        t0 = feed.ends
+        first = listen(app, feed, odax, model, effort, max_tokens, t0, log, turns, verbose)
+    else:
+        t0 = time.perf_counter()
+    early = sum(1 for e in log if "cmd" in e)
+    ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e)
+    content = PROMPT.format(app=app, tree=odax.render(), goal=goal)
+    if ran:
+        content += (f"\n\nWhile you listened to the goal, these commands already ran:\n{ran}\n"
+                    "The tree above shows the state after them. Do not repeat them; continue from here.")
+    messages = [{"role": "user", "content": content}]
     try:
-        for turn in range(max_turns):
-            ts = time.perf_counter()
-            reply, end, expect, info = [], None, None, {"turn": turn}
-            for kind, val in stream_lines(messages, model, effort, max_tokens):
-                if kind == "first_token":
-                    info["first_token_s"] = round(val - ts, 3)
-                elif kind == "usage":
-                    info["usage"] = {k: val.get(k) for k in ("prompt_tokens", "completion_tokens")}
-                    info["reasoning_tokens"] = (val.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                    info["server_s"] = (val.get("time_info") or {}).get("total_time")
-                else:
-                    line = val.strip().strip("`").strip()
-                    if not line:
-                        continue
-                    reply.append(line)
-                    if m := SPACED_ROLE.match(line):
-                        line = f'{m[1]} {m[2].replace(" ", "")} "' + line[m.end():]
-                    if m := EXPECT.match(line):
-                        expect = m[1]
-                    elif CMD.match(line):
-                        cmd = line
-                        res = (odax.q(cmd).splitlines() or ["err no reply from odax"])[0]
-                        now = time.perf_counter()
-                        first_action = first_action or now
-                        log.append({"t": round(now - t0, 3), "turn": turn, "cmd": cmd, "res": res})
-                        if verbose:
-                            print(f"  {now - t0:6.3f}s {cmd} -> {res}", file=sys.stderr)
-                    elif line in ("done", "check") or line.startswith("fail"):
-                        end = line
-                        info["decided_s"] = round(time.perf_counter() - ts, 3)
-                        break
-                    else:
-                        log.append({"t": round(time.perf_counter() - t0, 3), "ignored": line})
-            info["turn_s"] = round(time.perf_counter() - ts, 3)
+        for turn in range(first, first + max_turns):
+            reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose)
             turns.append(info)
             odax.q("settle 30")
             tree = odax.render()
@@ -230,10 +357,11 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
         if own:
             odax.close()
     total = time.perf_counter() - t0
+    actions = [e for e in log if "cmd" in e]
     return {"app": app, "goal": goal, "model": model, "effort": effort, "status": status,
             "total_s": round(total, 3),
-            "first_action_s": round(first_action - t0, 3) if first_action else None,
-            "actions": sum(1 for e in log if "cmd" in e), "turns": turns, "log": log, "final_tree": final}
+            "first_action_s": actions[0]["t"] if actions else None,
+            "actions": len(actions), "early_actions": early, "turns": turns, "log": log, "final_tree": final}
 
 
 def daemon_for(task, daemons, prefix):

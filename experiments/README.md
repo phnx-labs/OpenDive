@@ -585,3 +585,90 @@ Read it as:
 - On yt-open, all three OpenDive runs ended at `max_turns` although the
   video was already showing; most likely its `expect` text did not match
   the page exactly. That costs model calls, not time to result.
+
+### Experiment 13: planning while the goal is still being spoken (2026-12-19)
+
+Skydive's one clear edge in experiments 11 and 12 is that it starts acting
+before the user finishes speaking. This experiment gives OpenDive the same
+chance: `agent/h2h.py --contestant odrun --partial`. Raw output in
+`results-exp13-partial-calc.json`, `results-exp13-partial-yt.json`,
+`results-exp13-typed-calc.json`, `results-exp13-typed-yt.json` and
+`run-exp13.log` (lines cut at 200 characters; the JSON files are complete).
+
+How it works (`GoalFeed`, `listen` and `act` in `agent/odrun.py`):
+
+- The task's `spoken` sentence, the one Skydive hears, arrives one word at a
+  time. Each word arrives when `say` would finish speaking it (every prefix
+  of the sentence is timed with `say -o` and `afinfo`), plus 0.3s standing in
+  for a streaming speech recognizer. There is still no microphone or speech
+  recognition; this is a simulated transcript, and 0.3s is an assumption,
+  not a measurement.
+- While words arrive, one model call at a time sees the newest words, the
+  current tree and the commands already run. It runs the steps the words
+  already call for that are easy to undo, and ends with `wait`. It must not
+  finish a number or search text that later words could extend, or submit,
+  send, delete, buy or confirm anything.
+- When the last word arrives, any call still streaming is cut off (on its
+  own connection, so the main one stays warm), and a normal full-goal call
+  plans the rest from the current state, with the `expect` check as before.
+- The partial prompt puts the tree first. Cerebras then served 4,096 of
+  about 4,900 prompt tokens from cache on repeat calls while a YouTube goal
+  was spoken, and those calls took about 0.25s.
+- The clock starts when the last word is spoken, as Skydive's does. A result
+  that shows before then counts as 0.
+
+All runs on the Mac mini used in experiments 11 and 12, same day, typed
+runs with the unchanged default path for reference. Skydive columns are
+experiments 11 and 12, not re-run.
+
+| Task | Spoken | Streamed goal, median (runs) | Typed goal, median | Skydive, median |
+|---|---|---|---|---|
+| 17 x 23 | 3.6s | 0.86s (2.22, 0.86, 0.80) | 0.42s | 1.17s |
+| 12345 x 6789 | 6.2s | 0.86s (0.86, 0.85, 0.94) | 0.60s | 0.50s |
+| (125 + 375) / 8 | 6.3s | 1.52s (0.93, 1.63, 1.52) | 0.58s | 0.57s |
+| (3.75 + 4.5) x 2 | 6.0s | 2.07s (4.04, 2.07, 1.58) | 0.74s | 0.50s |
+| 100 - 250 | 3.7s | 1.24s (1.36, 1.24, 1.22) | 0.53s | 1.00s |
+| 2 to the 10th | 4.8s | 1.50s (1.29, 1.56, 1.50) | 0.65s | 7.06s |
+| Calculator, 18 runs | | 18/18, p50 1.33s | 18/18, p50 0.58s | 18/18, p50 0.64s |
+| Search for lofi hip hop | 3.1s | 1.45s (2.05, 1.45, 1.35) | 0.80s | 0.93s |
+| Open a video from results | 4.1s | **0.00s** (0.00, 0.00, 0.00) | 1.03s | 0.13s |
+| Pause the video | 2.5s | 0/3 passed | 3.76s (0.78, 11.63, 3.76) | 6.35s |
+| Go to the home page | 2.8s | 2.28s (2.28, 2.00, 2.96) | 1.27s | 1.42s |
+| YouTube, 12 runs | | 9/12, p50 1.45s | 12/12, p50 1.04s | 12/12, p50 1.33s |
+
+Read it as:
+
+- It works where a goal can be finished from its first words. "Open one of
+  the videos" was done before the sentence ended in all three runs, ahead of
+  Skydive (0.13s) and of typed OpenDive (1.03s).
+- Everywhere else it is slower than the typed path, and on Calculator
+  slower than Skydive. Whatever is left after the last word costs the 0.3s
+  recognizer allowance plus one full-goal call, and early presses often make
+  that call slower, not faster: 3.75 + 4.5 x 2 needed up to 11 calls when
+  the final plan disagreed with the early one.
+- Pausing failed every run. Pause is a toggle. The early press worked, but
+  the YouTube player hides its controls, odax's tree kept showing
+  "Pause (k)" or nothing, and later calls pressed it again. A step that is
+  easy to undo is not safe to repeat. The typed path has the same weakness
+  more mildly (one 11.6s run).
+- The cost is real: a streamed YouTube run makes about 9 calls of about
+  5,000 prompt tokens. Back-to-back runs hit Cerebras's limit of 150,000
+  tokens per minute, so these batches ran with `--gap 30` (YouTube) and
+  `--gap 5` (Calculator) between runs.
+- An earlier prompt that allowed only steps certain under any ending did
+  better on Calculator (all six tasks under 1.3s median, 2 to the 10th
+  finished before speech ended) but never acted early on "open one of the
+  videos". Its raw files were overwritten, so treat that as a lead, not a
+  result.
+
+Takeaway: planning from partial input is the right shape, but with one
+request per word on a request-response API it pays for itself only on
+goals that can finish early. What would close the gap: a session that keeps
+the conversation (and its cache) alive instead of fresh calls, a final call
+that only confirms the early plan rather than re-planning, and an AX check
+after any toggle before it can be pressed again. The default path is
+unchanged; `--partial` is opt-in.
+
+One unexplained failure: during development, odax's daemon exited once
+mid-batch (`ConnectionRefusedError` on its socket) with no crash report. It
+did not recur in the batches above, which logged odax's stderr to a file.
