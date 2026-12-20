@@ -19,7 +19,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OpenDive listens while you hold Control+Shift+Space, to hear what you want done.</string>
+	<string>OpenDive listens while you hold Command+Shift+Space, to hear what you want done.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>OpenDive turns what you say into text so it can act on it.</string>
 </dict>

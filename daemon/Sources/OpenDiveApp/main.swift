@@ -1,4 +1,4 @@
-// OpenDive menu-bar app: hold Control+Shift+Space, say what you want, let go.
+// OpenDive menu-bar app: hold Command+Shift+Space, say what you want, let go.
 // Speech becomes text on this Mac (Apple's recognizer, on device when the Mac
 // supports it), the text goes to a warm `odrun.py --serve` process, and odax
 // presses the controls in the app that was in front. A pill at the top of the
@@ -69,7 +69,8 @@ final class HotKey {
     static var onDown: () -> Void = {}
     static var onUp: () -> Void = {}
 
-    /// False when another app already holds the shortcut (Skydive uses Control+Option+Space).
+    /// False when another app already holds the shortcut (Skydive's launcher can be
+    /// Control+Option+Space or Option+Shift+Space, so OpenDive uses Command+Shift+Space).
     static func register() -> Bool {
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
@@ -78,7 +79,7 @@ final class HotKey {
             return noErr
         }, 2, &types, nil, nil)
         var ref: EventHotKeyRef?
-        return RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey),
+        return RegisterEventHotKey(UInt32(kVK_Space), UInt32(cmdKey | shiftKey),
                                    EventHotKeyID(signature: OSType(0x4F444956), id: 1), GetApplicationEventTarget(),
                                    0, &ref) == noErr
     }
@@ -86,59 +87,86 @@ final class HotKey {
 
 // MARK: Speech to text
 
+func failure(_ message: String) -> NSError {
+    NSError(domain: "OpenDive", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
 final class Listener {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private(set) var text = ""
+    private var tapped = false
+    /// Bumped on every start; callbacks and timers from an older session are ignored.
+    private var session = 0
+    private var text = ""
     private var finished: ((String) -> Void)?
     var onPartial: (String) -> Void = { _ in }
     var onDevice: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
 
     func start() throws {
-        guard let recognizer, recognizer.isAvailable else { throw NSError(domain: "OpenDive", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Speech recognition is not available"]) }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            throw failure("Allow OpenDive under System Settings → Privacy & Security → Speech Recognition")
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw failure("Allow OpenDive under System Settings → Privacy & Security → Microphone")
+        }
+        guard let recognizer, recognizer.isAvailable else { throw failure("Speech recognition is not available") }
+        let format = engine.inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 else { throw failure("No microphone found") }
+        session += 1
+        let mine = session
         text = ""
+        finished = nil
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         request = req
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.session == mine, self.request === req else { return }
                 if let result {
                     self.text = result.bestTranscription.formattedString
-                    self.onPartial(self.text)
+                    if self.finished == nil { self.onPartial(self.text) }
                 }
-                if result?.isFinal == true || error != nil { self.finish() }
+                if result?.isFinal == true || error != nil { self.finish(mine) }
             }
         }
-        let input = engine.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buf, _ in
-            req.append(buf)
-        }
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
+        tapped = true
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            teardown()
+            throw error
+        }
     }
 
     /// Stops the microphone and calls `done` with the final transcript, or with the
     /// latest partial one if the recognizer has not finished within `wait` seconds.
-    func stop(wait: Double = 0.4, done: @escaping (String) -> Void) {
+    func stop(wait: Double = 1.2, done: @escaping (String) -> Void) {
+        let mine = session
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
         request?.endAudio()
         finished = done
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.finish() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.finish(mine) }
     }
 
-    private func finish() {
-        guard let done = finished else { return }
+    private func finish(_ which: Int) {
+        guard which == session, let done = finished else { return }
         finished = nil
+        teardown()
+        done(text)
+    }
+
+    private func teardown() {
+        engine.stop()
+        if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
         task?.cancel()
         task = nil
         request = nil
-        done(text)
     }
 }
 
@@ -167,14 +195,15 @@ final class Runner {
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = errPipe
-        outPipe.fileHandleForReading.readabilityHandler = lines { [weak self] line in
-            guard let self, let data = line.data(using: .utf8),
+        // Lines from a process that was stopped or replaced are dropped.
+        outPipe.fileHandleForReading.readabilityHandler = lines { [weak self, weak p] line in
+            guard let self, let p, self.proc === p, let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             self.busy = false
             self.onResult(obj)
         }
-        errPipe.fileHandleForReading.readabilityHandler = lines { [weak self] line in
-            guard let self else { return }
+        errPipe.fileHandleForReading.readabilityHandler = lines { [weak self, weak p] line in
+            guard let self, let p, self.proc === p else { return }
             let ns = line as NSString
             if let m = self.action.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 let res = ns.substring(with: m.range(at: 2))
@@ -187,6 +216,7 @@ final class Runner {
             DispatchQueue.main.async {
                 guard let self, self.proc === proc else { return }
                 self.proc = nil
+                self.stdin = nil
                 if self.busy { self.busy = false; self.onExit(self.errTail.isEmpty ? "odrun exited" : self.errTail) }
             }
         }
@@ -196,20 +226,27 @@ final class Runner {
     }
 
     func send(app: NSRunningApplication, goal: String) throws {
-        if proc == nil { try launch() }
+        if proc == nil { errTail = ""; try launch() }
         let req: [String: Any] = ["app": app.localizedName ?? "", "pid": Int(app.processIdentifier), "goal": goal,
                                   "web": browsers.contains(app.bundleIdentifier ?? "")]
         var data = try JSONSerialization.data(withJSONObject: req)
         data.append(0x0A)
         busy = true
-        stdin?.write(data)
+        do {
+            try stdin?.write(contentsOf: data)
+        } catch {
+            stop()
+            throw failure(errTail.isEmpty ? "odrun is not running" : errTail)
+        }
     }
 
-    /// Kills the process, which cancels the request mid-reply; the next request starts a new one.
+    /// SIGTERM: odrun closes its odax daemons and exits, cancelling the request
+    /// mid-reply. The next request starts a new process.
     func stop() {
         busy = false
         proc?.terminate()
         proc = nil
+        stdin = nil
     }
 
     /// Splits a pipe's output into lines and delivers each on the main queue.
@@ -247,7 +284,7 @@ final class App: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Hold ⌃⇧Space and talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Hold ⇧⌘Space and talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Type a request…", action: #selector(typeRequest), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: keyStatus(), action: nil, keyEquivalent: "")
@@ -265,8 +302,10 @@ final class App: NSObject, NSApplicationDelegate {
             if Date().timeIntervalSince(self.lastEscape) < 0.6 {
                 self.runner.stop()
                 self.say("Stopped", linger: 2)
+                self.lastEscape = .distantPast
+            } else {
+                self.lastEscape = Date()
             }
-            self.lastEscape = Date()
         }
 
         listener.onPartial = { [weak self] text in self?.say("Listening: \(text)") }
@@ -275,7 +314,7 @@ final class App: NSObject, NSApplicationDelegate {
         runner.onExit = { [weak self] why in self?.say("Stopped: \(why)", linger: 6) }
         HotKey.onDown = { [weak self] in self?.startListening() }
         HotKey.onUp = { [weak self] in self?.stopListening() }
-        if !HotKey.register() { say("Control+Shift+Space is taken by another app; use Type a request…", linger: 8) }
+        if !HotKey.register() { say("Command+Shift+Space is taken by another app; use Type a request…", linger: 8) }
 
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
@@ -307,7 +346,7 @@ final class App: NSObject, NSApplicationDelegate {
             listening = true
             say("Listening\(listener.onDevice ? "" : " (Apple server recognition)")…")
         } catch {
-            say("Microphone: \(error.localizedDescription)", linger: 5)
+            say(error.localizedDescription, linger: 6)
         }
     }
 
@@ -320,11 +359,12 @@ final class App: NSObject, NSApplicationDelegate {
 
     func submit(_ text: String, spoken: Bool = true) {
         let goal = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !runner.busy else { say("Still working on the last request; Escape twice stops it", linger: 3); return }
         guard !goal.isEmpty else { say("Didn't catch that", linger: 2); return }
         guard let target, target.processIdentifier != getpid() else { say("No app in front to act on", linger: 3); return }
         lines = ["\(target.localizedName ?? "App"): “\(goal)”"]
         if spoken { say(String(format: "Heard in %.2fs after you let go", Date().timeIntervalSince(released))) }
-        do { try runner.send(app: target, goal: goal) } catch { say("Could not start odrun: \(error)", linger: 6) }
+        do { try runner.send(app: target, goal: goal) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
     }
 
     func finished(_ r: [String: Any]) {

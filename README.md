@@ -33,7 +33,7 @@ python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
 open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
 ```
 
-Hold Control+Shift+Space, say what you want, and let go. The app in front
+Hold Command+Shift+Space, say what you want, and let go. The app in front
 is the one OpenDive acts on. A pill at the top of the screen shows what it
 heard, each command as it runs, and the time from letting go to done.
 Escape twice stops a running request; the menu also takes a typed request.
@@ -42,13 +42,16 @@ Escape twice stops a running request; the menu also takes a typed request.
   supports it (the pill says when it falls back to Apple's servers). The
   whole goal is sent once you let go; experiment 13 found that faster than
   acting on partial speech for everything but opening a result.
-- The app keeps one `odrun.py --serve` process and one odax per app warm,
+- The app keeps one `odrun.py --serve` process and one odax per running app warm,
   so a request pays no process start or TLS setup.
 - macOS asks for Accessibility, Microphone and Speech Recognition on first
   launch. The build is signed ad hoc, so a rebuild asks again, unless you
   set `SIGN_ID` to your own code-signing identity.
 - The key comes from the environment the app is opened with; it is not
-  stored anywhere.
+  stored anywhere. `open --env` puts it on that one command line, so it is
+  briefly visible in the process list.
+- Escape twice stops a request, but the app in front also receives those
+  Escape presses.
 
 ## Goal
 

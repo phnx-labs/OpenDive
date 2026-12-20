@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -159,6 +160,7 @@ class Odax:
     def close(self):
         self.proc.terminate()
         self.proc.wait()
+        Path(self.sock).unlink(missing_ok=True)
 
 
 class Endpoint:
@@ -416,20 +418,35 @@ def bench(path, model, effort, repeat, only=None):
     return results
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def serve(model, effort):
     """One request per stdin line, JSON {"app": name, "pid": n, "goal": text, "web": bool};
     one JSON result per stdout line. Action lines go to stderr as they run. The model
     connection and one odax per (pid, web) stay warm between requests."""
     daemons = {}
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so `finally` closes every odax
     try:
         for line in sys.stdin:
             try:
+                for (pid, web), old in list(daemons.items()):
+                    if not pid_alive(pid):
+                        old.close()
+                        del daemons[(pid, web)]
                 req = json.loads(line)
                 key = (req["pid"], bool(req.get("web")))
                 odax = daemons.get(key)
                 if odax is None or odax.proc.poll() is not None:
-                    odax = daemons[key] = Odax(str(req["pid"]), f"/tmp/odrun-{os.getpid()}-{len(daemons)}.sock",
-                                               web=key[1])
+                    sock = f"/tmp/odrun-{os.getpid()}-{key[0]}{'-web' if key[1] else ''}.sock"
+                    odax = daemons[key] = Odax(str(key[0]), sock, web=key[1])
                 odax.q("refresh")
                 out = run(req["app"], req["goal"], model, effort, odax=odax)
                 del out["final_tree"]
