@@ -21,7 +21,7 @@ from pathlib import Path
 NOISE = ("Generate a concise", "Guardian review")
 NEEDS_YOU = re.compile(r"out of disk|needs? (you|your)|waiting (on|for) you|your call|blocked on you|none (are|is) sent|"
                        r"not sent yet|please run /login|only you can", re.I)
-COMMAND = re.compile(r'^(find\s+"[^"]+"|tell\s+A\d+\s+"[^"]+"|dispatch\s+[a-z0-9-]+\s+"[^"]+")$')
+COMMAND = re.compile(r'^(find\s+"[^"-][^"]*"|tell\s+A\d+\s+"[^"-][^"]*"|dispatch\s+[a-z0-9][a-z0-9-]*\s+"[^"-][^"]*")$')
 LOGS = Path.home() / ".agents/scratch/opendive-dispatch"
 
 
@@ -110,8 +110,9 @@ class Fleet:
                 return f"err {m[1]} is not a worker machine; workers: {', '.join(sorted(workers())) or 'none online'}"
             LOGS.mkdir(parents=True, exist_ok=True)
             log = LOGS / f"{int(time.time())}-{m[1]}.log"
-            proc = subprocess.Popen(["agents", "run", "claude", m[2], "--mode", "plan", "--device", m[1]],
-                                    stdout=open(log, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
+            with open(log, "w") as out:
+                proc = subprocess.Popen(["agents", "run", "claude", m[2], "--mode", "plan", "--device", m[1]],
+                                        stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
             return launched(proc, log, m[1])
         return "err not a fleet command"
