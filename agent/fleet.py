@@ -80,6 +80,27 @@ TOOLS = [
 ]
 
 
+# The owner's own words must ask for an agent action before the model may take one: a vague or
+# one-word goal ("Yes", "review the report") with the tools on offer made Inkling message or start
+# agents nobody asked for. Only the goal is read, never earlier conversation.
+ASKS_TELL = re.compile(r"\b(tell|ask|message|ping|reply to|respond to|answer|write to|send\s+(\S+\s+){1,4}"
+                       r"(a\s+)?(note|message|reply)|say (yes|no) to|let\s+(\S+\s+){1,4}know|go ahead|approve|"
+                       r"proceed)\b", re.I)
+ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |this )?off|new agent|"
+                           r"(have|get) (a|an|another)( new)? agent|set up an agent|(run|start) (a )?(new )?session|"
+                           r"run (this|it) on)\b", re.I)
+
+
+def tools_for(goal):
+    """The agent-action tools this goal asks for, or None."""
+    names = {n for n, rx in (("tell", ASKS_TELL), ("dispatch", ASKS_DISPATCH)) if rx.search(goal or "")}
+    return [t for t in TOOLS if t["function"]["name"] in names] or None
+
+
+PLACEHOLDER = re.compile(r"^(placeholder|todo|tbd|task|test|xxx|noop|no-op|ignore|none|nothing|skip|\.\.\.|n/?a)\.?$",
+                         re.I)
+
+
 def tool_line(name, arguments):
     """The command line for one tool call, or None if it is malformed."""
     try:
@@ -180,6 +201,8 @@ class Fleet:
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
+            if PLACEHOLDER.match(m[2].strip()):
+                return "err not sent: the message must be what the owner wants said"
             if not self.named(m[1]):
                 return (f'err not sent: the goal does not name "{r.get("title")}"; ask the owner which agent they mean, '
                         "by its title")
@@ -194,6 +217,8 @@ class Fleet:
                 return f'sent: left in the mailbox of "{r.get("title")}" on {dev}, read at its next step'
             return "err not sent: " + (typed.stderr or mailed.stderr or mailed.stdout)[-160:].strip()
         if m := re.match(r'^dispatch\s+([a-z0-9][a-z0-9.-]*)\s+"([^"]+)"$', line):
+            if len(m[2].split()) < 4 or PLACEHOLDER.match(m[2].strip()):
+                return "err not started: the task must say what to do, in the owner's words"
             if m[1] not in workers():
                 return f"err {m[1]} is not a worker machine; workers: {', '.join(sorted(workers())) or 'none online'}"
             LOGS.mkdir(parents=True, exist_ok=True)
