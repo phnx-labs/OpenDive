@@ -451,6 +451,7 @@ final class App: NSObject, NSApplicationDelegate {
     var lines: [String] = []
     var released = Date()
     var listening = false
+    var pressedAt = Date.distantPast
     var lastEscape = Date.distantPast
     var typeWindow: NSPanel?
 
@@ -458,7 +459,7 @@ final class App: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Hold ⇧⌘Space and talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Hold ⇧⌘Space and talk, or tap to start and stop", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Type a request…", action: #selector(typeRequest), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: keyStatus(), action: nil, keyEquivalent: "")
@@ -501,8 +502,19 @@ final class App: NSObject, NSApplicationDelegate {
             log("odrun exited: \(why)")
             self?.say("Stopped: \(why)", linger: 6)
         }
-        HotKey.onDown = { [weak self] in log("hotkey down"); self?.startListening() }
-        HotKey.onUp = { [weak self] in log("hotkey up"); self?.stopListening() }
+        // Hold to talk, or tap once to start and tap again to finish.
+        HotKey.onDown = { [weak self] in
+            guard let self else { return }
+            log("hotkey down")
+            if self.listening { self.stopListening() } else { self.pressedAt = Date(); self.startListening() }
+        }
+        HotKey.onUp = { [weak self] in
+            guard let self else { return }
+            let held = Date().timeIntervalSince(self.pressedAt)
+            log(String(format: "hotkey up after %.2fs", held))
+            if self.listening && held >= 0.5 { self.stopListening() }
+            else if self.listening { self.say("Listening… press ⇧⌘Space again when you're done") }
+        }
         let registered = HotKey.register()
         log("launched; hotkey Command+Shift+Space \(registered ? "registered" : "taken by another app"); "
             + "accessibility \(AXIsProcessTrusted()); key \(ProcessInfo.processInfo.environment["CEREBRAS_API_KEY"] == nil ? "missing" : "present")")
@@ -545,7 +557,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func stopListening() {
-        guard listening else { log("hotkey up while not recording"); return }
+        guard listening else { return }
         listening = false
         released = Date()
         listener.stop { [weak self] text in self?.submit(text) }
