@@ -1,0 +1,81 @@
+"""Checks for the parts of the fleet path that need no model and no live sessions:
+    python3 -m unittest agent/test_fleet.py
+"""
+import json
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import fleet  # noqa: E402
+import odrun  # noqa: E402
+
+
+class ToolLine(unittest.TestCase):
+    def line(self, name, **args):
+        return fleet.tool_line(name, json.dumps(args))
+
+    def test_calls_become_commands(self):
+        self.assertEqual(self.line("tell", ref="a3", text="go ahead"), 'tell A3 "go ahead"')
+        self.assertEqual(self.line("dispatch", device="W1.local", task='- fix "the" bug\nnow'),
+                         "dispatch w1.local \"fix 'the' bug now\"")
+        for name, args in (("tell", {"ref": "a3", "text": "go ahead"}), ("dispatch", {"device": "W1.local", "task": "x"})):
+            self.assertRegex(self.line(name, **args), fleet.COMMAND)
+
+    def test_malformed_calls_are_rejected(self):
+        for raw in ("[]", "null", '"x"', "{not json", '{"device": "w1"}'):
+            self.assertIsNone(fleet.tool_line("dispatch", raw), raw)
+        self.assertIsNone(fleet.tool_line("delete_everything", '{"x": 1}'))
+
+
+class OncePerGoal(unittest.TestCase):
+    def fleet(self):
+        f, runs = fleet.Fleet(), []
+        f._run = lambda line: (runs.append(line), time.sleep(0.05), "ran")[2]
+        return f, runs
+
+    def test_identical_calls_at_once_run_once(self):
+        f, runs = self.fleet()
+        f.start("goal")
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(f.run('dispatch w1 "task"'))) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(runs, ['dispatch w1 "task"'])
+        self.assertEqual(sorted(r.startswith("err already ran") for r in results), [False, True])
+
+    def test_a_new_goal_may_repeat_it(self):
+        f, runs = self.fleet()
+        f.start("first")
+        f.run('dispatch w1 "task"')
+        f.start("second")
+        self.assertEqual(f.run('dispatch w1 "task"'), "ran")
+        self.assertEqual(len(runs), 2)
+
+
+class Naming(unittest.TestCase):
+    def test_generic_words_name_no_agent(self):
+        f = fleet.Fleet(goal="Tell the Figma agent to go ahead")
+        f.refs = {"A1": {"title": "Real-time agent manager"}, "A2": {"title": "Instagram automation"}}
+        self.assertFalse(f.named("A1"))
+        f.goal = "Tell the Instagram agent to go ahead"
+        self.assertTrue(f.named("A2"))
+
+    def test_keywords_drop_question_words(self):
+        self.assertEqual(fleet.keywords("Did the logo redesign finish?"), "logo redesign")
+
+
+class Shortcuts(unittest.TestCase):
+    def test_quit_close_delete_are_denied_in_any_spelling(self):
+        for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
+            self.assertIn(odrun.shortcut(spec), odrun.DENIED_KEYS, spec)
+        for spec in ("cmd+t", "escape", "cmd+l"):
+            self.assertNotIn(odrun.shortcut(spec), odrun.DENIED_KEYS, spec)
+
+
+if __name__ == "__main__":
+    unittest.main()

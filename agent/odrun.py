@@ -346,8 +346,8 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                                    "dispatch needs a worker name and a task"})
                 continue
             kind, val = "line", line
-        elif end is not None:
-            continue  # after `done` or `check`, only tool calls (sent last) still count
+        elif end is not None and kind == "line":
+            continue  # after `done` or `check`, only tool calls (sent last) still act
         if kind == "cut_off":
             info["cut_off"] = True
         elif kind == "first_token":
