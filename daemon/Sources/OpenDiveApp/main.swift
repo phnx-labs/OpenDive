@@ -472,7 +472,7 @@ final class Runner {
     func send(app: NSRunningApplication, goal: String) throws {
         if proc == nil { errTail = ""; try launch() }
         let req: [String: Any] = ["app": app.localizedName ?? "", "pid": Int(app.processIdentifier), "goal": goal,
-                                  "web": browsers.contains(app.bundleIdentifier ?? "")]
+                                  "web": browsers.contains(app.bundleIdentifier ?? ""), "fleet": true]
         var data = try JSONSerialization.data(withJSONObject: req)
         data.append(0x0A)
         busy = true
@@ -715,7 +715,7 @@ final class App: NSObject, NSApplicationDelegate {
             let why: String
             switch status {
             case "max_turns": why = "Gave up after 4 tries"
-            case "fail the model wrote no command": why = "I can't do that from this screen yet"
+            case "fail the model wrote no command", "empty reply": why = "I can't do that from this screen yet"
             default: why = "Stopped: \(status)"
             }
             say(why, linger: 6)

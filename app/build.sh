@@ -11,7 +11,7 @@ APP=app/build/OpenDive.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp daemon/.build/release/OpenDiveApp "$APP/Contents/MacOS/OpenDive"
-cp daemon/.build/release/odax agent/odrun.py "$APP/Contents/Resources/"
+cp daemon/.build/release/odax agent/odrun.py agent/fleet.py "$APP/Contents/Resources/"
 cp app/Info.plist "$APP/Contents/Info.plist"
 codesign --force --sign "${SIGN_ID:--}" "$APP/Contents/Resources/odax"
 codesign --force --sign "${SIGN_ID:--}" "$APP"
