@@ -9,7 +9,11 @@ accessibility tree, so no contestant grades itself. First change is the
 first moment the tree differs from the starting state.
 
 Contestants:
-  odrun     open-dive: Inkling 2 Small on Cerebras -> odax semantic actions
+  odrun     open-dive: Inkling 2 Small on Cerebras -> odax semantic actions.
+            With --partial it gets the task's "spoken" goal word by word, each
+            word when `say` would finish speaking it plus --stt-lag seconds,
+            plans while it listens, and its clock starts when the last word is
+            spoken, as Skydive's does. A result that shows before then counts as 0.
   computer  computer-cli's own loop, `computer run` (needs the app allow-listed
             for computer-cli and ANTHROPIC_API_KEY)
   skydive   OpenAI Skydive in the ChatGPT Mac app, by voice, its native input.
@@ -28,6 +32,7 @@ Contestants:
             the result says which start it used.
 
     secrets exec cerebras.ai -- python3 agent/h2h.py --contestant odrun --only calc
+    secrets exec cerebras.ai -- python3 agent/h2h.py --contestant odrun --partial --only yt --gap 30
     python3 agent/h2h.py --contestant skydive --only calc --say-device "MacBook Pro Speakers"
 """
 
@@ -88,18 +93,32 @@ def contestant_odrun(task, odax, args):
     # Same stopwatch as the other contestants, running while the agent acts: the result
     # may show before the model stops, or load after it says done.
     w, stop_at, out = Watch(odax, task["expect"]), [None], {}
-    t0 = time.perf_counter()
+    feed = None
+    if args.partial:
+        spoken = task.get("spoken", task["goal"])
+        feeds = args.feeds  # timing a sentence takes one `say` per word, so once per task
+        feed = feeds[spoken] = feeds.get(spoken) or odrun.GoalFeed(spoken, args.stt_lag)
+        feed.t0 = None
+        feed.start()
+        t0 = feed.ends
+    else:
+        t0 = time.perf_counter()
     watcher = threading.Thread(daemon=True, target=lambda: out.update(w.until(
         t0, args.timeout, abort=lambda: stop_at[0] is not None and time.perf_counter() > stop_at[0])))
     watcher.start()
     try:
-        r = odrun.run(task["app"], task["goal"], args.model, args.effort, odax=odax, verbose=False)
+        r = odrun.run(task["app"], task["goal"], args.model, args.effort, odax=odax, verbose=False, feed=feed)
     finally:
         stop_at[0] = time.perf_counter() + LOAD_GRACE_S
         watcher.join()
     out = out or {"pass": False, "error": "watcher died"}
     ignored = [e["ignored"] for e in r["log"] if "ignored" in e]
     failed = [e["cmd"] + " -> " + e["res"] for e in r["log"] if e.get("res", "").startswith("err")]
+    if feed:
+        out["speech_s"] = round(feed.duration, 3)
+        out["early_actions"] = r["early_actions"]
+        if out.get("pass"):
+            out["total_s"] = max(0.0, out["total_s"])
     return {**out, "first_action_s": r["first_action_s"], "turns": len(r["turns"]), "actions": r["actions"],
             "status": r["status"], **({"ignored": ignored} if ignored else {}), **({"failed": failed} if failed else {})}
 
@@ -221,20 +240,26 @@ def main():
     ap.add_argument("--only", help="regex on task ids")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--timeout", type=float, default=180)
+    ap.add_argument("--gap", type=float, default=0, help="seconds to wait between runs, to stay under a model's tokens-per-minute limit")
     ap.add_argument("--idle", type=float, default=60, help="skydive: required seconds without user input")
     ap.add_argument("--say-device", default="MacBook Pro Speakers", help="skydive: `say -a` output Skydive's mic can hear")
     ap.add_argument("--session-wait", type=float, default=2.0, help="skydive: seconds for a new session to start listening")
     ap.add_argument("--model", default="inkling-2-small")
     ap.add_argument("--effort", default="low")
     ap.add_argument("--computer-model", default="claude-sonnet-5-5")
+    ap.add_argument("--partial", action="store_true", help="odrun: hear the spoken goal word by word and plan while it arrives")
+    ap.add_argument("--stt-lag", type=float, default=0.3, help="odrun --partial: seconds each word arrives after it is spoken")
     ap.add_argument("--out")
     args = ap.parse_args()
     args.idle_checked = False
     args.chatgpt = None
+    args.feeds = {}
     if args.contestant == "odrun":
         if "CEREBRAS_API_KEY" not in os.environ:
             raise SystemExit("run under: secrets exec cerebras.ai -- python3 agent/h2h.py ...")
         odrun.MODEL.connect()
+        if args.partial:
+            odrun.LISTEN.connect()
 
     tasks = [t for t in json.loads(Path(args.tasks).read_text()) if not args.only or re.search(args.only, t["id"])]
     results, daemons = [], {}
@@ -242,6 +267,8 @@ def main():
         for task in tasks:
             odax = odrun.daemon_for(task, daemons, "/tmp/h2h")
             for i in range(args.repeat):
+                if results:
+                    time.sleep(args.gap)
                 odrun.prepare(task, odax)
                 r = globals()["contestant_" + args.contestant](task, odax, args)
                 r.update(id=task["id"], rep=i, contestant=args.contestant)

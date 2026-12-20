@@ -1,0 +1,155 @@
+[
+ {
+  "pass": true,
+  "total_s": 0.869,
+  "first_change_s": 0.869,
+  "first_action_s": 0.815,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-search",
+  "rep": 0,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 0.799,
+  "first_change_s": 0.799,
+  "first_action_s": 0.646,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-search",
+  "rep": 1,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 0.722,
+  "first_change_s": 0.722,
+  "first_action_s": 0.559,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-search",
+  "rep": 2,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 1.048,
+  "first_change_s": 1.048,
+  "first_action_s": 0.792,
+  "turns": 2,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-open",
+  "rep": 0,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 0.848,
+  "first_change_s": 0.848,
+  "first_action_s": 0.531,
+  "turns": 3,
+  "actions": 2,
+  "status": "done",
+  "failed": [
+   "press link \"Light at the end of the tunnel 3 minutes, 46 seconds\" -> err no such element"
+  ],
+  "id": "yt-open",
+  "rep": 1,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 1.03,
+  "first_change_s": 1.03,
+  "first_action_s": 0.772,
+  "turns": 2,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-open",
+  "rep": 2,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 0.782,
+  "first_change_s": 0.68,
+  "first_action_s": 0.68,
+  "turns": 2,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-pause",
+  "rep": 0,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 11.634,
+  "first_change_s": 0.832,
+  "first_action_s": 0.418,
+  "turns": 3,
+  "actions": 2,
+  "status": "done",
+  "failed": [
+   "press button \"Pause (k)\" -> err press 13867 AXPress AXError -25202"
+  ],
+  "id": "yt-pause",
+  "rep": 1,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 3.755,
+  "first_change_s": 0.77,
+  "first_action_s": 0.45,
+  "turns": 4,
+  "actions": 2,
+  "status": "max_turns",
+  "failed": [
+   "press button \"Pause (k)\" -> err no such element"
+  ],
+  "id": "yt-pause",
+  "rep": 2,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 1.269,
+  "first_change_s": 0.749,
+  "first_action_s": 0.963,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-home",
+  "rep": 0,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 1.415,
+  "first_change_s": 0.035,
+  "first_action_s": 0.228,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-home",
+  "rep": 1,
+  "contestant": "odrun"
+ },
+ {
+  "pass": true,
+  "total_s": 1.227,
+  "first_change_s": 0.689,
+  "first_action_s": 0.997,
+  "turns": 1,
+  "actions": 1,
+  "status": "done",
+  "id": "yt-home",
+  "rep": 2,
+  "contestant": "odrun"
+ }
+]
