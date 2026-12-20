@@ -513,7 +513,15 @@ final class App: NSObject, NSApplicationDelegate {
             let held = Date().timeIntervalSince(self.pressedAt)
             log(String(format: "hotkey up after %.2fs", held))
             if self.listening && held >= 0.5 { self.stopListening() }
-            else if self.listening { self.say("Listening… press ⇧⌘Space again when you're done") }
+            else if self.listening {
+                self.say("Listening… press ⇧⌘Space again when you're done")
+                let started = self.pressedAt
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    guard let self, self.listening, self.pressedAt == started else { return }
+                    log("recording stopped after 60s")
+                    self.stopListening()
+                }
+            }
         }
         let registered = HotKey.register()
         log("launched; hotkey Command+Shift+Space \(registered ? "registered" : "taken by another app"); "
