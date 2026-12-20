@@ -284,7 +284,10 @@ final class Listener {
             DispatchQueue.main.async {
                 guard let self, self.session == mine, self.request === req else { return }
                 if let result {
-                    self.text = result.bestTranscription.formattedString
+                    // After a pause the recognizer can finish with an empty transcript;
+                    // keep what it already heard.
+                    let heard = result.bestTranscription.formattedString
+                    if !heard.isEmpty { self.text = heard }
                     if self.finished == nil { self.onPartial(self.text) }
                 }
                 if let error { log("speech error: \(error.localizedDescription) (\((error as NSError).domain) \((error as NSError).code))") }
@@ -389,6 +392,11 @@ final class Runner {
         try p.run()
         proc = p
         stdin = inPipe.fileHandleForWriting
+    }
+
+    /// Starts odrun ahead of the first request, so that request pays no Python start or TLS setup.
+    func warm() {
+        if proc == nil { try? launch() }
     }
 
     func send(app: NSRunningApplication, goal: String) throws {
@@ -526,6 +534,7 @@ final class App: NSObject, NSApplicationDelegate {
         let registered = HotKey.register()
         log("launched; hotkey Command+Shift+Space \(registered ? "registered" : "taken by another app"); "
             + "accessibility \(AXIsProcessTrusted()); key \(ProcessInfo.processInfo.environment["CEREBRAS_API_KEY"] == nil ? "missing" : "present")")
+        if ProcessInfo.processInfo.environment["CEREBRAS_API_KEY"] != nil { runner.warm() }
         if !registered { say("Command+Shift+Space is taken by another app; use Type a request…", linger: 8) }
 
         SFSpeechRecognizer.requestAuthorization { _ in }
