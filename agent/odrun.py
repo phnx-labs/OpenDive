@@ -377,7 +377,7 @@ MENTION_MAX = 5
 def mentioned(odax, text, shown, cache=None):
     """Tree lines for things the goal or context names (a quoted label, a file name) that the
     budgeted render left out: a large app tree can push the very link the owner means past it.
-    At most MENTION_MAX names; `cache` keeps one run from looking a name up every turn."""
+    At most MENTION_MAX names; `cache` keeps a found name from being looked up again in one run."""
     cache = {} if cache is None else cache
     names = []
     for m in (m for rx in MENTION for m in rx.finditer(text or "")):
@@ -388,7 +388,7 @@ def mentioned(odax, text, shown, cache=None):
     for name in names[:MENTION_MAX]:
         if name in shown:
             continue
-        if name not in cache:
+        if not cache.get(name):  # only hits are kept: what is missing now may appear after a click
             cache[name] = next((h[4:].split(" rev=")[0] for q in (f'find link "{name}"', f'find button "{name}"',
                                                                    f'find "{name}"')
                                 if (h := (odax.q(q).splitlines() or [""])[0]).startswith("hit ")), "")

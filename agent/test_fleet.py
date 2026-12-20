@@ -136,7 +136,7 @@ class Mentioned(unittest.TestCase):
             self.assertNotIn("\n", cmd)
             self.assertEqual(cmd.count('"'), 2, cmd)
 
-    def test_names_are_capped_and_looked_up_once(self):
+    def test_names_are_capped(self):
         sent = []
 
         class Spy:
@@ -147,7 +147,20 @@ class Mentioned(unittest.TestCase):
         cache = {}
         odrun.mentioned(Spy(), text, "", cache)
         odrun.mentioned(Spy(), text, "", cache)
-        self.assertEqual(len(sent), 3 * odrun.MENTION_MAX)
+        self.assertEqual(len(sent), 2 * 3 * odrun.MENTION_MAX)  # misses are retried: they may appear later
+
+    def test_a_found_name_is_not_looked_up_again(self):
+        sent = []
+        outer = self
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return outer.Odax().q(cmd)
+        cache = {}
+        odrun.mentioned(Spy(), "open live-1.webm", "", cache)
+        odrun.mentioned(Spy(), "open live-1.webm", "", cache)
+        self.assertEqual(len(sent), 1)
 
     def test_prices_are_not_file_names(self):
         self.assertEqual(odrun.MENTION[1].findall("it costs 4.99 or 3.14 per 2024.12"), [])
