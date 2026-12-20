@@ -48,7 +48,9 @@ With `--act`, the daemon also takes `press TARGET`, `set TARGET "text"`,
 else select, on the element, its children, then up to three ancestors.
 `type` focuses the element and posts real keystrokes to that app's
 process only, for web inputs that ignore a set AXValue (YouTube's search
-box); `enter` presses Return after. `--window TITLE`
+box); `enter` presses Return after. `key SPEC` (e.g. `key cmd+t`) posts
+one shortcut to that process, and `open "URL"` opens a URL with the app
+without activating it (Arc activates itself anyway). `--window TITLE`
 confines render, find and actions to one window. `agent/odrun.py` is the
 model loop on top.
 

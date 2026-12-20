@@ -49,6 +49,8 @@ Reply with command lines only, one per line, no prose, no code fences:
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return; drop
                             `enter` to type without submitting
+  key SHORTCUT              press a keyboard shortcut in the app, e.g. key cmd+t, key escape
+  open "URL"                open a web address in the app; a browser puts it in a new tab by itself
   say "TEXT"                reply to a question in one short sentence of 15
                             words or fewer, or say the screen does not show
                             it; then `done`
@@ -130,6 +132,8 @@ APP_COMMANDS = """  press ROLE "LABEL"        press the element with that role a
   set ROLE "LABEL" "TEXT"   replace the value of a native text field
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return
+  key SHORTCUT              press a keyboard shortcut in {app}, e.g. key cmd+t
+  open "URL"                open a web address in {app}; a browser puts it in a new tab by itself
   expect "TEXT"             text that must appear in {app}'s tree once the goal is met
 """
 
@@ -288,7 +292,8 @@ def stream_lines(messages, model, effort, max_tokens, endpoint=MODEL, stop=None)
         yield "line", buf
 
 
-CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za-z]+\s+"[^"]*")\s+"[^"]*"(\s+enter)?)$')
+CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za-z]+\s+"[^"]*")\s+"[^"]*"(\s+enter)?'
+                 r'|key\s+[a-z0-9+\-=\[\];\',./`\\]+|open\s+"https?://[^"\s]+")$')
 SPACED_ROLE = re.compile(r'^(press|set|type)\s+([A-Za-z]+(?: [A-Za-z]+)+)\s+"')  # `text field "x"` means textField
 EXPECT = re.compile(r'^expect\s+"(.*)"$')
 SAY = re.compile(r'^say\s+"(.*)"$')
@@ -299,6 +304,18 @@ def norm(s):
     return clean(s).replace(",", "").replace(" ", "").replace("−", "-").lower()
 
 
+# Shortcuts that quit, close or delete: a model line naming one never reaches the app.
+MODIFIER = {"command": "cmd", "option": "opt", "alt": "opt", "control": "ctrl"}
+
+
+def shortcut(spec):
+    """`shift+cmd+Delete` -> `cmd+shift+delete`: modifiers named one way and sorted, key last."""
+    *mods, key = spec.lower().split("+")
+    return "+".join(sorted({MODIFIER.get(m, m) for m in mods}) + [{"esc": "escape"}.get(key, key)])
+
+
+DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+delete", "cmd+opt+q", "cmd+opt+w",
+                                    "ctrl+cmd+q", "cmd+opt+escape")}
 POOL = ThreadPoolExecutor(4)
 FLEET_WAIT_S = 90  # a tell can make two 30s CLI calls
 
@@ -347,7 +364,9 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                 if verbose:
                     print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
             elif odax and CMD.match(line):
-                res = (odax.q(line).splitlines() or ["err no reply from odax"])[0]
+                denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
+                res = "err this shortcut quits, closes or deletes; not sent" if denied else \
+                    (odax.q(line).splitlines() or ["err no reply from odax"])[0]
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
                 if verbose:

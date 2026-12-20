@@ -99,6 +99,12 @@ OpenDive asks how close open components can get.
 - **`type`:** for web fields that ignore a value set through AX (YouTube's
   search box), odax focuses the field and posts real keystrokes to that
   one app's process.
+- **`key` and `open`:** `key cmd+t` posts one shortcut to the app's
+  process; `open "https://..."` opens a web address with the app without
+  activating it (a browser adds a tab). In Safari both run with another app
+  in front ("start a new tab and go to YouTube": one call, about 0.5s). Arc
+  brings itself to the front when it opens a URL, so `open` is not a
+  background action there.
 - **Expect check:** the model ends its plan with `expect "TEXT"`. After the
   app settles, the harness checks the tree locally; on a mismatch the model
   gets a correction turn with the updated tree (at most four turns in all).
