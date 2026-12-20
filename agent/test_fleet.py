@@ -173,7 +173,8 @@ class Mentioned(unittest.TestCase):
 
 class Closing(unittest.TestCase):
     def test_close_controls_and_escape_are_recognized(self):
-        for line in ('press button "Close (Escape)"', "key escape", 'press button "Discard changes"'):
+        for line in ('press button "Close (Escape)"', "key escape", 'press button "Discard changes"',
+                     "key cmd+shift+w", "key ctrl+w", "key cmd+.", "key cmd+h", "key cmd+m"):
             self.assertTrue(odrun.closes(None, line), line)
         for line in ('press button "Lead"', 'press link "US spending report"', "key cmd+1"):
             self.assertFalse(odrun.closes(None, line), line)
@@ -182,7 +183,8 @@ class Closing(unittest.TestCase):
         for goal in ("close the preview", "please remove the old tab", "cancel that"):
             self.assertTrue(odrun.asks_close(goal), goal)
         for goal in ("review the report", "Hopefully it did not remove the gray background cover",
-                     "did you close it?", "whether to delete it"):
+                     "did you close it?", "whether to delete it", "don't close it", "never close it",
+                     "I don't want you to close it"):
             self.assertFalse(odrun.asks_close(goal), goal)
 
 

@@ -415,9 +415,15 @@ ASKS_CLOSE = re.compile(r"\b(close|cancel|dismiss|discard|delete|remove|quit|exi
                         r"clear|trash|get rid of)\b", re.I)
 
 
+# Shortcuts that close, hide or minimize a window, tab or sheet (beyond DENIED_KEYS, which are never sent).
+CLOSING_KEYS = {shortcut(k) for k in ("escape", "cmd+shift+w", "ctrl+w", "cmd+.", "cmd+h", "cmd+m", "cmd+opt+h",
+                                      "cmd+opt+m", "ctrl+f4", "cmd+delete")}
+
+
 def asks_close(goal):
     """Whether the goal asks to close, cancel or remove something; "did it remove X?" does not."""
-    return any(not re.search(r"\b(not|n't|did|does|was|were|been|whether|if|hopefully)\b[\w\s']{0,15}$",
+    return any(not re.search(r"(\bnot|n't|\bnever|\bwithout|\bdid|\bdoes|\bwas|\bwere|\bbeen|\bwhether|\bif|"
+                             r"\bhopefully)\b[\w\s']{0,15}$",
                              goal[:m.start()], re.I)
                for m in ASKS_CLOSE.finditer(goal or ""))
 
@@ -425,7 +431,7 @@ def asks_close(goal):
 def closes(odax, line):
     """Whether a command presses a closing control or sends Escape."""
     if line.startswith("key "):
-        return shortcut(line.split(None, 1)[1]) == "escape"
+        return shortcut(line.split(None, 1)[1]) in CLOSING_KEYS
     return line.startswith("press ") and bool(CLOSING.search(target_label(odax, line)))
 
 
