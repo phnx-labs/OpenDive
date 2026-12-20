@@ -587,7 +587,6 @@ final class App: NSObject, NSApplicationDelegate {
         guard !goal.isEmpty else { say("Didn't catch that", linger: 2); return }
         guard let target, target.processIdentifier != getpid() else { say("No app in front to act on", linger: 3); return }
         lines = ["\(target.localizedName ?? "App"): “\(goal)”"]
-        if spoken { say(String(format: "Heard in %.2fs after you let go", Date().timeIntervalSince(released))) }
         do { try runner.send(app: target, goal: goal) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
     }
 
@@ -596,8 +595,7 @@ final class App: NSObject, NSApplicationDelegate {
         let since = Date().timeIntervalSince(released)
         if status == "done" {
             let said = !((r["said"] as? [String]) ?? []).isEmpty
-            say(String(format: "Done in %.2fs (model and actions %.2fs)", since,
-                       r["total_s"] as? Double ?? 0), linger: said ? 12 : 5)
+            say(String(format: "%.1fs", since), linger: said ? 8 : 4)
         } else {
             say(status == "max_turns" ? "Gave up after 4 tries" : "Stopped: \(status)", linger: 6)
         }

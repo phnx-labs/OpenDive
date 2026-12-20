@@ -45,13 +45,15 @@ Reply with command lines only, one per line, no prose, no code fences:
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return; drop
                             `enter` to type without submitting
-  say "TEXT"                answer the user in one or two sentences, for a goal
-                            that is a question about what the tree shows; then `done`
+  say "TEXT"                reply to a question in one short sentence of 15
+                            words or fewer, or say the screen does not show
+                            it; then `done`
   expect "TEXT"             text that must appear in the tree once the goal is met
   check                     stop and show me the updated tree before continuing
   done                      the goal is complete
   fail REASON               the goal cannot be done
 Copy ROLE without the AX prefix and LABEL exactly as the tree shows it.
+Never reply with nothing: if the goal is unclear, `say` a short question back.
 Plan every press needed for the goal in this one reply, in order. Commands run
 the instant each line arrives, and the app reacts exactly as it would to a
 person pressing the same controls. Before `done`, give one `expect` line with
@@ -350,8 +352,15 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose)
             turns.append(info)
             if not reply:
-                status = "fail the model wrote no command"
-                break
+                # Inkling sometimes ends a turn with its plan only in its reasoning;
+                # one nudge gets the command lines out.
+                if info.get("nudged") or any(t.get("nudged") for t in turns[:-1]):
+                    status = "fail the model wrote no command"
+                    break
+                info["nudged"] = True
+                messages.append({"role": "user", "content": "You wrote no command lines. Write them now, "
+                                                            "or `say` a short question if the goal is unclear."})
+                continue
             if end is None and any(e.get("turn") == turn and "said" in e for e in log) \
                     and not any(e.get("turn") == turn and "cmd" in e for e in log):
                 status = "done"  # answered the question; nothing to press
