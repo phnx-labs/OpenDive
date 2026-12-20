@@ -69,6 +69,29 @@ class Naming(unittest.TestCase):
         self.assertEqual(fleet.keywords("Did the logo redesign finish?"), "logo redesign")
 
 
+class Gate(unittest.TestCase):
+    def offered(self, goal):
+        return sorted(t["function"]["name"] for t in fleet.tools_for(goal) or [])
+
+    def test_only_goals_that_ask_get_agent_tools(self):
+        for goal in ("Yes", "look for fact checking in the reports", "play this video", "What are my agents doing?"):
+            self.assertEqual(self.offered(goal), [], goal)
+        self.assertEqual(self.offered("Tell the Instagram agent to go ahead"), ["tell"])
+        self.assertEqual(self.offered("Let the logo agent know it looks great"), ["tell"])
+        self.assertEqual(self.offered("Have a new agent on a worker write a haiku"), ["dispatch"])
+
+    def test_throwaway_messages_and_tasks_are_refused(self):
+        f = fleet.Fleet(goal="Tell the Instagram agent to go ahead")
+        f.refs = {"A1": {"id": "0" * 8, "title": "Instagram automation"}}
+        self.assertIn("err not sent", f._run('tell A1 "noop"'))
+        self.assertIn("err not started", fleet.Fleet()._run('dispatch w1 "placeholder"'))
+        self.assertIn("err not started", fleet.Fleet()._run('dispatch w1 "do it"'))
+
+    def test_terminals_are_never_typed_into(self):
+        self.assertTrue(odrun.TERMINAL.search("Terminal 102, zsh"))
+        self.assertFalse(odrun.TERMINAL.search("Search"))
+
+
 class Shortcuts(unittest.TestCase):
     def test_quit_close_delete_are_denied_in_any_spelling(self):
         for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
