@@ -171,6 +171,21 @@ class Mentioned(unittest.TestCase):
         self.assertEqual(odrun.mentioned(self.Odax(), "What is 17 x 23?", ""), [])
 
 
+class Closing(unittest.TestCase):
+    def test_close_controls_and_escape_are_recognized(self):
+        for line in ('press button "Close (Escape)"', "key escape", 'press button "Discard changes"'):
+            self.assertTrue(odrun.closes(None, line), line)
+        for line in ('press button "Lead"', 'press link "US spending report"', "key cmd+1"):
+            self.assertFalse(odrun.closes(None, line), line)
+
+    def test_only_a_request_to_close_allows_it(self):
+        for goal in ("close the preview", "please remove the old tab", "cancel that"):
+            self.assertTrue(odrun.asks_close(goal), goal)
+        for goal in ("review the report", "Hopefully it did not remove the gray background cover",
+                     "did you close it?", "whether to delete it"):
+            self.assertFalse(odrun.asks_close(goal), goal)
+
+
 class Shortcuts(unittest.TestCase):
     def test_quit_close_delete_are_denied_in_any_spelling(self):
         for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
