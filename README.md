@@ -72,6 +72,20 @@ OpenDive asks how close open components can get.
   `computer run`, Calculator and Finder only), `skydive` (the ChatGPT app,
   goal spoken with `say`) and `manual` (a person gives any agent the goal).
 - **Input is typed text** (`--task` or a task file). There is no voice path.
+- **Managing your agents** (`--fleet`, implied without `--app`, `agent/fleet.py`):
+  the prompt carries a live list of your agent sessions (one `sessions` call,
+  about 0.2s; running or idle ones and any that need you, one per title), so
+  "what are my agents doing?" is answered in one model call. The model can
+  also write `find "WORDS"` (search past work), `tell REF "TEXT"` (message a
+  running agent: typed into its terminal, else left in its mailbox) and
+  `dispatch DEVICE "TASK"` (start a plan-mode agent on a fleet machine, never
+  the laptop). Its answer streams as `say` lines. With `--app` it can do both
+  in one goal: Mac actions stay in the background.
+
+  ```bash
+  python3 agent/odrun.py --task "What are my agents doing? Anything that needs me?"
+  python3 agent/odrun.py --app Calculator --fleet --task "Which agent is on the agent manager? Also work out 17 x 23 in Calculator."
+  ```
 
 ### Planned or experimental
 
@@ -283,6 +297,7 @@ executes locally, which is what `agent/odrun.py` does.
 - [x] Multi-command plans per model call, streamed and executed line by line (`agent/odrun.py`)
 - [x] Keystrokes to one app's process for web fields, and web content via `--web` (`odax type`)
 - [x] computer-cli and Skydive head to head on the same tasks and stopwatch (`agent/h2h.py`, experiments 9 to 12)
+- [x] Manage agent sessions from the same loop: live session list in the prompt, `find`, `tell`, `dispatch` (`agent/fleet.py`)
 - [ ] Plan from partial input (streamed speech or keystrokes) to match Skydive acting mid-sentence: first try in experiment 13, wins only on goals that finish early
 - [ ] Live capture (Screen Recording grant) and a real frame sampler, then WebRTC or WebSocket transport
 - [ ] WebSocket action and overlay channel, plus the transparent overlay window
