@@ -7,10 +7,65 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import CoreAudio
 import Speech
 
 let browsers: Set<String> = ["com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser",
                              "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac"]
+
+// MARK: Log: every step, so a request that does nothing can be traced
+
+let logURL: URL = {
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/OpenDive")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("opendive.log")
+}()
+
+func log(_ line: String) {
+    let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
+                                            formatOptions: [.withFullTime, .withFractionalSeconds])
+    guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
+    if let h = try? FileHandle(forWritingTo: logURL) {
+        h.seekToEndOfFile()
+        h.write(data)
+        try? h.close()
+    } else {
+        try? data.write(to: logURL)
+    }
+}
+
+// MARK: Highlight: a ring flashed over each element OpenDive presses
+
+final class Highlight {
+    private var panels: [NSPanel] = []
+
+    /// `frame` is in Accessibility coordinates: top-left origin of the primary screen.
+    func flash(_ frame: CGRect) {
+        let primary = NSScreen.screens.first?.frame.height ?? 0
+        let rect = NSRect(x: frame.minX - 4, y: primary - frame.maxY - 4, width: frame.width + 8, height: frame.height + 8)
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .screenSaver
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        let ring = NSView()
+        ring.wantsLayer = true
+        ring.layer?.borderColor = NSColor.systemOrange.cgColor
+        ring.layer?.borderWidth = 3
+        ring.layer?.cornerRadius = 8
+        ring.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.15).cgColor
+        panel.contentView = ring
+        panel.orderFrontRegardless()
+        panels.append(panel)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; panel.animator().alphaValue = 0 }) {
+                panel.orderOut(nil)
+                self?.panels.removeAll { $0 === panel }
+            }
+        }
+    }
+}
 
 // MARK: Pill
 
@@ -85,6 +140,81 @@ final class HotKey {
     }
 }
 
+// MARK: Microphone choice
+
+/// The mic of the device you are listening through (EarPods, AirPods, a headset) when it
+/// has one, else the system default input. Listening on the laptop mic while you speak
+/// into a headset gives the recognizer near silence.
+enum Microphone {
+    static func pick() -> (id: AudioDeviceID, name: String)? {
+        if let out = device(kAudioHardwarePropertyDefaultOutputDevice) {
+            // One device for both (AirPods), or a sibling input of the same hardware: USB
+            // EarPods are "EarPods" out and "EarPods Microphone" in, with UIDs differing
+            // only in the last field.
+            let outName = name(out), outBase = uid(out).map(base)
+            let match = allDevices().first { id in
+                inputChannels(id) > 0
+                    && (id == out || (outBase != nil && uid(id).map(base) == outBase) || name(id).hasPrefix(outName))
+            }
+            if let match { return (match, name(match)) }
+        }
+        return device(kAudioHardwarePropertyDefaultInputDevice).map { ($0, name($0)) }
+    }
+
+    private static func base(_ uid: String) -> String {
+        uid.split(separator: ":").dropLast().joined(separator: ":")
+    }
+
+    private static func allDevices() -> [AudioDeviceID] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    private static func uid(_ id: AudioDeviceID) -> String? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr, let value else { return nil }
+        return value.takeRetainedValue() as String
+    }
+
+    private static func device(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let ok = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr
+        return ok && id != 0 ? id : nil
+    }
+
+    private static func inputChannels(_ id: AudioDeviceID) -> Int {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                              mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    private static func name(_ id: AudioDeviceID) -> String {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr, let value else { return "device \(id)" }
+        return value.takeRetainedValue() as String
+    }
+}
+
 // MARK: Speech to text
 
 func failure(_ message: String) -> NSError {
@@ -112,6 +242,12 @@ final class Listener {
             throw failure("Allow OpenDive under System Settings → Privacy & Security → Microphone")
         }
         guard let recognizer, recognizer.isAvailable else { throw failure("Speech recognition is not available") }
+        var micName = "system default"
+        if let mic = Microphone.pick(), let unit = engine.inputNode.audioUnit {
+            var id = mic.id
+            if AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                    &id, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr { micName = mic.name }
+        }
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw failure("No microphone found") }
         session += 1
@@ -129,10 +265,20 @@ final class Listener {
                     self.text = result.bestTranscription.formattedString
                     if self.finished == nil { self.onPartial(self.text) }
                 }
+                if let error { log("speech error: \(error.localizedDescription) (\((error as NSError).domain) \((error as NSError).code))") }
                 if result?.isFinal == true || error != nil { self.finish(mine) }
             }
         }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
+        log("listening on \(micName): \(format.sampleRate) Hz, \(format.channelCount) ch, on device \(req.requiresOnDeviceRecognition)")
+        var peak: Float = 0, buffers = 0
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
+            req.append(buf)
+            buffers += 1
+            if let ch = buf.floatChannelData?[0] {
+                for i in 0..<Int(buf.frameLength) { peak = max(peak, abs(ch[i])) }
+            }
+            if buffers == 1 || buffers % 10 == 0 { log("audio: \(buffers) buffers, peak \(String(format: "%.3f", peak))") }
+        }
         tapped = true
         engine.prepare()
         do {
@@ -173,7 +319,7 @@ final class Listener {
 // MARK: Runner: one warm `odrun.py --serve` process
 
 final class Runner {
-    var onAction: (String) -> Void = { _ in }
+    var onAction: (_ cmd: String, _ result: String) -> Void = { _, _ in }
     var onResult: ([String: Any]) -> Void = { _ in }
     var onExit: (String) -> Void = { _ in }
     private var proc: Process?
@@ -206,9 +352,9 @@ final class Runner {
             guard let self, let p, self.proc === p else { return }
             let ns = line as NSString
             if let m = self.action.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-                let res = ns.substring(with: m.range(at: 2))
-                self.onAction(ns.substring(with: m.range(at: 1)) + (res.hasPrefix("press ok") || res.hasPrefix("ok") ? "" : "  (\(res))"))
+                self.onAction(ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2)))
             } else if !line.hasPrefix("[secrets]") {
+                log("odrun: \(line)")
                 self.errTail = line
             }
         }
@@ -271,6 +417,14 @@ final class App: NSObject, NSApplicationDelegate {
     let pill = Pill()
     let listener = Listener()
     let runner = Runner()
+    let highlight = Highlight()
+
+    /// The element frame from an odax result such as `press ok AXPress 25 AXButton "3" @1146,563,48,48`.
+    static func frame(in result: String) -> CGRect? {
+        guard let at = result.range(of: "@", options: .backwards) else { return nil }
+        let n = result[at.upperBound...].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return n.count == 4 ? CGRect(x: n[0], y: n[1], width: n[2], height: n[3]) : nil
+    }
     var status: NSStatusItem!
     var target: NSRunningApplication?
     var lastOther: NSRunningApplication?
@@ -309,18 +463,30 @@ final class App: NSObject, NSApplicationDelegate {
         }
 
         listener.onPartial = { [weak self] text in self?.say("Listening: \(text)") }
-        runner.onAction = { [weak self] cmd in
+        runner.onAction = { [weak self] cmd, result in
+            log("action: \(cmd) -> \(result)")
             if cmd.hasPrefix("say \""), cmd.hasSuffix("\"") {
                 self?.say(String(cmd.dropFirst(5).dropLast()))
-            } else {
-                self?.say("· \(cmd)")
+                return
             }
+            let ok = result.hasPrefix("press ok") || result.hasPrefix("ok")
+            self?.say("· \(cmd)" + (ok ? "" : "  (\(result))"))
+            if let frame = Self.frame(in: result) { self?.highlight.flash(frame) }
         }
-        runner.onResult = { [weak self] r in self?.finished(r) }
-        runner.onExit = { [weak self] why in self?.say("Stopped: \(why)", linger: 6) }
-        HotKey.onDown = { [weak self] in self?.startListening() }
-        HotKey.onUp = { [weak self] in self?.stopListening() }
-        if !HotKey.register() { say("Command+Shift+Space is taken by another app; use Type a request…", linger: 8) }
+        runner.onResult = { [weak self] r in
+            log("result: \(r["status"] ?? "?") total \(r["total_s"] ?? "?")s actions \(r["actions"] ?? "?")")
+            self?.finished(r)
+        }
+        runner.onExit = { [weak self] why in
+            log("odrun exited: \(why)")
+            self?.say("Stopped: \(why)", linger: 6)
+        }
+        HotKey.onDown = { [weak self] in log("hotkey down"); self?.startListening() }
+        HotKey.onUp = { [weak self] in log("hotkey up"); self?.stopListening() }
+        let registered = HotKey.register()
+        log("launched; hotkey Command+Shift+Space \(registered ? "registered" : "taken by another app"); "
+            + "accessibility \(AXIsProcessTrusted()); key \(ProcessInfo.processInfo.environment["CEREBRAS_API_KEY"] == nil ? "missing" : "present")")
+        if !registered { say("Command+Shift+Space is taken by another app; use Type a request…", linger: 8) }
 
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
@@ -352,6 +518,7 @@ final class App: NSObject, NSApplicationDelegate {
             listening = true
             say("Listening\(listener.onDevice ? "" : " (Apple server recognition)")…")
         } catch {
+            log("listen failed: \(error.localizedDescription)")
             say(error.localizedDescription, linger: 6)
         }
     }
@@ -366,6 +533,7 @@ final class App: NSObject, NSApplicationDelegate {
     func submit(_ text: String, spoken: Bool = true) {
         let goal = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !runner.busy else { say("Still working on the last request; Escape twice stops it", linger: 3); return }
+        log("heard: \"\(goal)\" for \(target?.localizedName ?? "?")")
         guard !goal.isEmpty else { say("Didn't catch that", linger: 2); return }
         guard let target, target.processIdentifier != getpid() else { say("No app in front to act on", linger: 3); return }
         lines = ["\(target.localizedName ?? "App"): “\(goal)”"]
