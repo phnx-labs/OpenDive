@@ -21,16 +21,18 @@ let logURL: URL = {
     return dir.appendingPathComponent("opendive.log")
 }()
 
+private let logQueue = DispatchQueue(label: "opendive.log")
+
+/// Appends one line to the log, off the calling thread.
 func log(_ line: String) {
     let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
                                             formatOptions: [.withFullTime, .withFractionalSeconds])
-    guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
-    if let h = try? FileHandle(forWritingTo: logURL) {
-        h.seekToEndOfFile()
-        h.write(data)
-        try? h.close()
-    } else {
-        try? data.write(to: logURL)
+    logQueue.async {
+        guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
+        let fd = open(logURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { return }
+        _ = data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) }
+        close(fd)
     }
 }
 
@@ -151,7 +153,7 @@ enum Microphone {
             // One device for both (AirPods), or a sibling input of the same hardware: USB
             // EarPods are "EarPods" out and "EarPods Microphone" in, with UIDs differing
             // only in the last field.
-            let outName = name(out), outBase = uid(out).map(base)
+            let outName = name(out), outBase = uid(out).map(base).flatMap { $0.isEmpty ? nil : $0 }
             let match = allDevices().first { id in
                 inputChannels(id) > 0
                     && (id == out || (outBase != nil && uid(id).map(base) == outBase) || name(id).hasPrefix(outName))
@@ -221,7 +223,25 @@ func failure(_ message: String) -> NSError {
     NSError(domain: "OpenDive", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
+/// Loudest sample of a recording, written on the audio thread and read after it stops.
+final class Level {
+    private let lock = NSLock()
+    private var peak: Float = 0
+    private var buffers = 0
+
+    func reset() { lock.lock(); peak = 0; buffers = 0; lock.unlock() }
+
+    func add(_ buf: AVAudioPCMBuffer) {
+        var p: Float = 0
+        if let ch = buf.floatChannelData?[0] { for i in 0..<Int(buf.frameLength) { p = max(p, abs(ch[i])) } }
+        lock.lock(); peak = max(peak, p); buffers += 1; lock.unlock()
+    }
+
+    var summary: String { lock.lock(); defer { lock.unlock() }; return String(format: "%d buffers, peak %.3f", buffers, peak) }
+}
+
 final class Listener {
+    private let level = Level()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -270,14 +290,11 @@ final class Listener {
             }
         }
         log("listening on \(micName): \(format.sampleRate) Hz, \(format.channelCount) ch, on device \(req.requiresOnDeviceRecognition)")
-        var peak: Float = 0, buffers = 0
+        let level = level
+        level.reset()
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
             req.append(buf)
-            buffers += 1
-            if let ch = buf.floatChannelData?[0] {
-                for i in 0..<Int(buf.frameLength) { peak = max(peak, abs(ch[i])) }
-            }
-            if buffers == 1 || buffers % 10 == 0 { log("audio: \(buffers) buffers, peak \(String(format: "%.3f", peak))") }
+            level.add(buf)
         }
         tapped = true
         engine.prepare()
@@ -296,6 +313,7 @@ final class Listener {
         engine.stop()
         if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
         request?.endAudio()
+        log("audio: \(level.summary)")
         finished = done
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.finish(mine) }
     }
@@ -469,7 +487,7 @@ final class App: NSObject, NSApplicationDelegate {
                 self?.say(String(cmd.dropFirst(5).dropLast()))
                 return
             }
-            let ok = result.hasPrefix("press ok") || result.hasPrefix("ok")
+            let ok = result.contains(" ok ") || result.hasPrefix("ok")
             self?.say("· \(cmd)" + (ok ? "" : "  (\(result))"))
             if let frame = Self.frame(in: result) { self?.highlight.flash(frame) }
         }

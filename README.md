@@ -53,6 +53,9 @@ Escape twice stops a running request; the menu also takes a typed request.
   briefly visible in the process list.
 - Escape twice stops a request, but the app in front also receives those
   Escape presses.
+- Each step (what was heard, every command and result) is appended to
+  `~/Library/Logs/OpenDive/opendive.log`, on this Mac only. Delete the file
+  to clear it.
 
 ## Goal
 

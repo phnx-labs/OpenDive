@@ -46,7 +46,7 @@ Reply with command lines only, one per line, no prose, no code fences:
                             type into a web page field and press Return; drop
                             `enter` to type without submitting
   say "TEXT"                answer the user in one or two sentences, for a goal
-                            that is a question about what the tree shows
+                            that is a question about what the tree shows; then `done`
   expect "TEXT"             text that must appear in the tree once the goal is met
   check                     stop and show me the updated tree before continuing
   done                      the goal is complete
@@ -351,6 +351,10 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             turns.append(info)
             if not reply:
                 status = "fail the model wrote no command"
+                break
+            if end is None and any(e.get("turn") == turn and "said" in e for e in log) \
+                    and not any(e.get("turn") == turn and "cmd" in e for e in log):
+                status = "done"  # answered the question; nothing to press
                 break
             odax.q("settle 30")
             tree = odax.render()
