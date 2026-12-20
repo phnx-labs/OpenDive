@@ -530,7 +530,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             print(f"fleet unavailable: {e}", file=sys.stderr)
             fleet, agents_now, related_now = None, "", ""
     agent_tools = fleet_mod.tools_for(goal) if fleet else None
-    tools = ((APP_TOOLS if odax else []) + (agent_tools or [])) or None
+    tools = agent_tools  # app tools join only after an empty reply; see below
     if fleet:
         offered = " or ".join(f"`{t['function']['name']}`" for t in agent_tools or [])
         tool_rule = (f"To {'message an agent' if 'tell' in offered else ''}"
@@ -567,9 +567,14 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             elif end == "done" or (end or "").startswith("fail"):
                 status = end
                 break
+            elif not reply and odax and not (tools and APP_TOOLS[0] in tools):
+                # Inkling planned a step in its reasoning and wrote nothing: ask again with the app
+                # actions offered as tools. Offered from the start they replace the streamed text
+                # plan (Calculator went 0.60s to 1.19s, 15 of 18), so they are a fallback only.
+                tools = APP_TOOLS + (agent_tools or [])
+                info["retried_with_tools"] = True
+                continue
             elif not reply:
-                # Empty replies came from actions Inkling could only express as a tool call;
-                # with tell and dispatch as API tools they stopped (0 of 8, no nudge needed).
                 status = "empty reply"
                 break
             elif end is None and any(e.get("turn") == turn and "said" in e for e in log) \
@@ -587,6 +592,15 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             messages += [{"role": "assistant", "content": "\n".join(reply)},
                          {"role": "user", "content": f"{note}Results of your commands:\n{results or '(none ran)'}\n\n"
                                                      f"{updated}Goal: {goal}\nContinue. Same command format."}]
+        if fleet and status == "max_turns" and not any("said" in e for e in log):
+            # Never end in silence: say plainly that it stopped, and the last thing it did.
+            last = next((e["cmd"] for e in reversed(log) if "cmd" in e), None)
+            said = "I couldn't finish that" + (f"; the last thing I did was {last}." if last else ".")
+            log.append({"t": round(time.perf_counter() - t0, 3), "said": said})
+            if SERVING:
+                print(f'  {time.perf_counter() - t0:6.3f}s say "{said}" -> ok', file=sys.stderr)
+            else:
+                print(said, flush=True)
         final = tree()
     finally:
         if own:
