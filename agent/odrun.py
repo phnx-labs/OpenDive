@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -298,7 +299,6 @@ def norm(s):
     return clean(s).replace(",", "").replace(" ", "").replace("−", "-").lower()
 
 
-SAY = re.compile(r'^say\s+"(.*)"$')
 POOL = ThreadPoolExecutor(4)
 FLEET_WAIT_S = 90  # a tell can make two 30s CLI calls
 
@@ -400,10 +400,11 @@ def listen(app, feed, odax, model, effort, max_tokens, t0, log, turns, verbose):
 
 
 def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, window=None, verbose=True, feed=None,
-        fleet=None):
+        fleet=None, context=""):
     """With a feed, `goal` is ignored: the goal is feed.goal, and t0 (every reported time)
     is when its last word is spoken. With a fleet, the prompt lists the owner's agent
-    sessions and fleet commands are allowed; `app` may then be None."""
+    sessions and fleet commands are allowed; `app` may then be None. `context` (the previous
+    exchange) goes into the prompt but not into the fleet's goal keywords."""
     own = odax is None and app is not None
     odax = odax or (Odax(app, f"/tmp/odrun-{os.getpid()}.sock", window) if app else None)
     log, turns, status = [], [], "max_turns"
@@ -427,6 +428,8 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             app_tree=f"\n{app} tree (each line is `REF ROLE \"LABEL\" @X,Y,W,H`):\n{tree()}\n" if app else "", goal=goal)
     else:
         content = PROMPT.format(app=app, tree=tree(), goal=goal)
+    if context:
+        content = f"{context}\n\n{content}"
     if ran:
         content += (f"\n\nWhile you listened to the goal, these commands already ran:\n{ran}\n"
                     "The tree above shows the state after them. Do not repeat them; continue from here.")
@@ -478,7 +481,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             "first_said_s": said[0]["t"] if said else None, "said": [e["said"] for e in said],
             "total_s": round(total, 3),
             "first_action_s": actions[0]["t"] if actions else None,
-            "actions": len(actions), "early_actions": early, "said": [e["said"] for e in log if "said" in e], "turns": turns, "log": log, "final_tree": final}
+            "actions": len(actions), "early_actions": early, "turns": turns, "log": log, "final_tree": final}
 
 
 def daemon_for(task, daemons, prefix):
@@ -545,7 +548,7 @@ def pid_alive(pid):
 
 def serve(model, effort):
     """One request per stdin line, JSON {"app": name, "pid": n, "goal": text, "web": bool,
-    "fleet": bool (also manage agent sessions)};
+    "fleet": bool (also manage agent sessions), "context": text before the prompt};
     one JSON result per stdout line. Action lines go to stderr as they run. The model
     connection and one odax per (pid, web) stay warm between requests."""
     global SERVING
@@ -570,9 +573,13 @@ def serve(model, effort):
                     sock = f"/tmp/odrun-{os.getpid()}-{key[0]}{'-web' if key[1] else ''}.sock"
                     odax = daemons[key] = Odax(str(key[0]), sock, web=key[1])
                 odax.q("refresh")
-                if req.get("fleet") and fl is None:
+                # Agent sessions need the private `sessions` and `agents` CLIs; without
+                # them a request is a plain app request.
+                use_fleet = req.get("fleet") and shutil.which("sessions") and shutil.which("agents")
+                if use_fleet and fl is None:
                     fl = fleet_mod.Fleet()
-                out = run(req["app"], req["goal"], model, effort, odax=odax, fleet=fl if req.get("fleet") else None)
+                out = run(req["app"], req["goal"], model, effort, odax=odax, fleet=fl if use_fleet else None,
+                          context=req.get("context", ""))
                 del out["final_tree"]
             except (Exception, SystemExit) as e:
                 out = {"status": f"fail {e}"}

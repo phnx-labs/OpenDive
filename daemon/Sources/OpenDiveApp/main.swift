@@ -354,7 +354,12 @@ final class Listener {
                     log("speech error: \(error.localizedDescription) (\((error as NSError).domain) \((error as NSError).code))")
                 }
                 if ended {
-                    if self.continuous { self.handOver(mine) } else { self.finish(mine) }
+                    if self.continuous {
+                        let quick = error != nil && (error as NSError?)?.code != 1110
+                        self.handOver(mine, failed: quick)
+                    } else {
+                        self.finish(mine)
+                    }
                 }
             }
         }
@@ -369,15 +374,29 @@ final class Listener {
 
     /// Always-on: deliver what was said since the last pause and listen for the next one.
     /// Also restarts recognition when Apple ends a task (about a minute per task).
-    private func handOver(_ which: Int) {
+    private func handOver(_ which: Int, failed: Bool = false) {
         guard which == session, let deliver = onUtterance else { return }
         pause?.cancel()
         let said = text
-        task?.cancel()
-        request?.endAudio()
-        recognize()
+        let oldTask = task, oldRequest = request
+        // A recognizer that errors at once (Siri or Dictation off, network gone) must not spin.
+        quickFailures = failed && said.isEmpty ? quickFailures + 1 : 0
+        if quickFailures >= 3 {
+            oldTask?.cancel()
+            onGiveUp("Speech recognition keeps failing; listening stopped")
+            return
+        }
+        let restart = { [weak self] in
+            guard let self, self.onUtterance != nil else { return }
+            self.recognize()  // swaps the tap's request first, so no audio reaches the ended one
+            oldTask?.cancel()
+            oldRequest?.endAudio()
+        }
+        if quickFailures > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: restart) } else { restart() }
         if !said.isEmpty { deliver(said) }
     }
+    private var quickFailures = 0
+    var onGiveUp: (String) -> Void = { _ in }
 
     /// Stops the microphone and calls `done` with the final transcript, or with the
     /// latest partial one if the recognizer has not finished within `wait` seconds.
@@ -429,6 +448,11 @@ final class Runner {
         p.arguments = ["python3", res.appendingPathComponent("odrun.py").path, "--serve"]
         var env = ProcessInfo.processInfo.environment
         env["ODAX_BIN"] = res.appendingPathComponent("odax").path
+        // Opened from Finder or `open`, the app has launchd's PATH, which misses Homebrew and
+        // ~/.local/bin, where python3 and the optional `sessions`/`agents` CLIs usually live.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]
+            .joined(separator: ":")
         p.environment = env
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
@@ -469,10 +493,11 @@ final class Runner {
         if proc == nil { try? launch() }
     }
 
-    func send(app: NSRunningApplication, goal: String) throws {
+    func send(app: NSRunningApplication, goal: String, context: String = "") throws {
         if proc == nil { errTail = ""; try launch() }
         let req: [String: Any] = ["app": app.localizedName ?? "", "pid": Int(app.processIdentifier), "goal": goal,
-                                  "web": browsers.contains(app.bundleIdentifier ?? ""), "fleet": true]
+                                  "web": browsers.contains(app.bundleIdentifier ?? ""), "fleet": true,
+                                  "context": context]
         var data = try JSONSerialization.data(withJSONObject: req)
         data.append(0x0A)
         busy = true
@@ -564,6 +589,11 @@ final class App: NSObject, NSApplicationDelegate {
             }
         }
 
+        listener.onGiveUp = { [weak self] why in
+            log(why)
+            self?.stopAlways()
+            self?.say(why, linger: 6)
+        }
         listener.onPartial = { [weak self] text in
             guard let self, !self.runner.busy else { return }
             if self.listener.continuous && (self.lines.last.map { !$0.hasPrefix("Listening") } ?? true) { self.lines = [] }
@@ -696,16 +726,17 @@ final class App: NSObject, NSApplicationDelegate {
         guard let target, target.processIdentifier != getpid() else { say("No app in front to act on", linger: 3); return }
         lines = ["\(target.localizedName ?? "App"): “\(goal)”"]
         lastGoal = goal
-        var withContext = goal
+        var context = ""
         if let last = lastExchange, Date().timeIntervalSince(last.at) < 60 {
-            withContext = "(Just before, the user said \"\(last.goal)\" and you replied \"\(last.reply)\".) \(goal)"
+            context = "Just before, the user said \"\(last.goal)\" and you replied \"\(last.reply)\"."
         }
-        do { try runner.send(app: target, goal: withContext) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
+        do { try runner.send(app: target, goal: goal, context: context) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
     }
 
     func finished(_ r: [String: Any]) {
         let reply = ((r["said"] as? [String]) ?? []).joined(separator: " ")
-        lastExchange = (goal: lastGoal, reply: reply.isEmpty ? "(done)" : reply, at: Date())
+        lastExchange = (r["status"] as? String) == "done"
+            ? (goal: lastGoal, reply: reply.isEmpty ? "(it did that)" : reply, at: Date()) : nil
         let status = r["status"] as? String ?? "?"
         let since = Date().timeIntervalSince(released)
         if status == "done" {

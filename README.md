@@ -55,6 +55,10 @@ Escape twice stops a running request; the menu also takes a typed request.
   briefly visible in the process list.
 - Escape twice stops a request, but the app in front also receives those
   Escape presses.
+- With the private `sessions` and `agents` CLIs installed, requests can also
+  read and message your agent sessions; without them they only act on the
+  app in front. Escape twice cannot recall a message or task already sent to
+  an agent.
 - Each step (what was heard, every command and result) is appended to
   `~/Library/Logs/OpenDive/opendive.log`, on this Mac only. Delete the file
   to clear it.
@@ -105,7 +109,10 @@ OpenDive asks how close open components can get.
   app's tree. Contestants: `odrun` (OpenDive), `computer` (computer-cli's
   `computer run`, Calculator and Finder only), `skydive` (the ChatGPT app,
   goal spoken with `say`) and `manual` (a person gives any agent the goal).
-- **Input is typed text** (`--task` or a task file). There is no voice path.
+- **Input:** typed text (`--task` or a task file) on the command line; the
+  menu-bar app adds speech (Apple's recognizer) and sends it to
+  `odrun.py --serve`, which reads one JSON request per line on stdin and
+  writes one JSON result per line.
 - **Managing your agents** (`--fleet`, implied without `--app`, `agent/fleet.py`):
   before the first model call, OpenDive reads a live list of your agent
   sessions (running or idle ones and any that need you, one per title) and
@@ -225,7 +232,7 @@ model, harness, or code.
 | Piece | Skydive | OpenDive today | OpenDive planned |
 |---|---|---|---|
 | Seeing | Continuous live desktop video | Pruned Accessibility tree from odax | Sampled frames, 2 to 5 fps, plus the AX tree |
-| Hearing | Raw audio tokens, no STT step | Typed text only | Separate fast STT, streamed in parallel |
+| Hearing | Raw audio tokens, no STT step | Typed text, or Apple speech recognition in the menu-bar app | Separate fast STT, streamed in parallel |
 | Acting | Continuous action and overlay stream | Semantic AX commands, streamed line by line | Plus overlay events over WebSocket |
 | Model | GPT-6.1 Terra (closed) | Inkling 2 Small via Cerebras | Inkling 2 Small or Mini (Apache 2.0 weights), Cerebras or self-hosted |
 | Safety | Two-stage internal-activation probes plus a reasoning monitor | Window scoping for finds and presses only; a research harness, not a sandbox | Action classifier, confirmation gates, action log |
