@@ -33,8 +33,9 @@ python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
 open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
 ```
 
-Hold Command+Shift+Space, say what you want, and let go (or tap it once to
-start and again to finish). The app in front
+Hold Command+Shift+Space, say what you want, and let go. Or tap it once to
+listen all the time: every pause after you speak is a request, until you tap
+it again or press Escape twice. The app in front
 is the one OpenDive acts on. A pill at the top of the screen shows what it
 heard, each command as it runs, and the time from letting go to done.
 Ask a question about what is on screen and the answer appears in the pill.

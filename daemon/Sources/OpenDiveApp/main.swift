@@ -240,21 +240,56 @@ final class Level {
     var summary: String { lock.lock(); defer { lock.unlock() }; return String(format: "%d buffers, peak %.3f", buffers, peak) }
 }
 
+/// The request the audio tap feeds; swapped on main while the tap runs on the audio thread.
+final class RequestBox {
+    private let lock = NSLock()
+    private var req: SFSpeechAudioBufferRecognitionRequest?
+    func set(_ r: SFSpeechAudioBufferRecognitionRequest?) { lock.lock(); req = r; lock.unlock() }
+    func append(_ buf: AVAudioPCMBuffer) { lock.lock(); let r = req; lock.unlock(); r?.append(buf) }
+}
+
 final class Listener {
     private let level = Level()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let engine = AVAudioEngine()
+    private let box = RequestBox()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var tapped = false
-    /// Bumped on every start; callbacks and timers from an older session are ignored.
+    /// Bumped on every new recognition; callbacks and timers from an older one are ignored.
     private var session = 0
     private var text = ""
     private var finished: ((String) -> Void)?
+    /// Always-on mode: each pause after speech delivers the utterance here.
+    private var onUtterance: ((String) -> Void)?
+    private var pause: DispatchWorkItem?
     var onPartial: (String) -> Void = { _ in }
     var onDevice: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
+    var continuous: Bool { onUtterance != nil }
 
+    /// Push to talk: records until `stop`.
     func start() throws {
+        try openMic()
+        recognize()
+    }
+
+    /// Always on: records until `stopContinuous`, handing over each utterance once the
+    /// speaker pauses for `gap` seconds.
+    func startContinuous(gap: Double = 0.8, _ utterance: @escaping (String) -> Void) throws {
+        try openMic()
+        onUtterance = utterance
+        pauseGap = gap
+        recognize()
+    }
+    private var pauseGap = 0.8
+
+    func stopContinuous() {
+        onUtterance = nil
+        pause?.cancel()
+        teardown()
+    }
+
+    private func openMic() throws {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
             throw failure("Allow OpenDive under System Settings → Privacy & Security → Speech Recognition")
         }
@@ -272,33 +307,11 @@ final class Listener {
         // the input format is the new device's, and a tap in the wrong one gets no buffers.
         let format = engine.inputNode.inputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw failure("No microphone found") }
-        session += 1
-        let mine = session
-        text = ""
-        finished = nil
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        request = req
-        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            DispatchQueue.main.async {
-                guard let self, self.session == mine, self.request === req else { return }
-                if let result {
-                    // After a pause the recognizer can finish with an empty transcript;
-                    // keep what it already heard.
-                    let heard = result.bestTranscription.formattedString
-                    if !heard.isEmpty { self.text = heard }
-                    if self.finished == nil { self.onPartial(self.text) }
-                }
-                if let error { log("speech error: \(error.localizedDescription) (\((error as NSError).domain) \((error as NSError).code))") }
-                if result?.isFinal == true || error != nil { self.finish(mine) }
-            }
-        }
-        log("listening on \(micName): \(format.sampleRate) Hz, \(format.channelCount) ch, on device \(req.requiresOnDeviceRecognition)")
-        let level = level
+        log("listening on \(micName): \(format.sampleRate) Hz, \(format.channelCount) ch, on device \(recognizer.supportsOnDeviceRecognition)")
+        let box = box, level = level
         level.reset()
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
-            req.append(buf)
+            box.append(buf)
             level.add(buf)
         }
         tapped = true
@@ -309,6 +322,61 @@ final class Listener {
             teardown()
             throw error
         }
+    }
+
+    /// Starts a recognition on the open mic.
+    private func recognize() {
+        guard let recognizer else { return }
+        session += 1
+        let mine = session
+        text = ""
+        finished = nil
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request = req
+        box.set(req)
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.session == mine else { return }
+                if let result {
+                    // After a pause the recognizer can finish with an empty transcript;
+                    // keep what it already heard.
+                    let heard = result.bestTranscription.formattedString
+                    if !heard.isEmpty { self.text = heard }
+                    if self.finished == nil, !heard.isEmpty {
+                        self.onPartial(self.text)
+                        if self.continuous { self.armPause(mine) }
+                    }
+                }
+                let ended = result?.isFinal == true || error != nil
+                if let error, (error as NSError).code != 1110 {
+                    log("speech error: \(error.localizedDescription) (\((error as NSError).domain) \((error as NSError).code))")
+                }
+                if ended {
+                    if self.continuous { self.handOver(mine) } else { self.finish(mine) }
+                }
+            }
+        }
+    }
+
+    private func armPause(_ which: Int) {
+        pause?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.handOver(which) }
+        pause = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + pauseGap, execute: work)
+    }
+
+    /// Always-on: deliver what was said since the last pause and listen for the next one.
+    /// Also restarts recognition when Apple ends a task (about a minute per task).
+    private func handOver(_ which: Int) {
+        guard which == session, let deliver = onUtterance else { return }
+        pause?.cancel()
+        let said = text
+        task?.cancel()
+        request?.endAudio()
+        recognize()
+        if !said.isEmpty { deliver(said) }
     }
 
     /// Stops the microphone and calls `done` with the final transcript, or with the
@@ -333,9 +401,11 @@ final class Listener {
     private func teardown() {
         engine.stop()
         if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
+        box.set(nil)
         task?.cancel()
         task = nil
         request = nil
+        session += 1
     }
 }
 
@@ -467,7 +537,7 @@ final class App: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Hold ⇧⌘Space and talk, or tap to start and stop", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Hold ⇧⌘Space to talk, or tap it to listen all the time", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Type a request…", action: #selector(typeRequest), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: keyStatus(), action: nil, keyEquivalent: "")
@@ -481,17 +551,21 @@ final class App: NSObject, NSApplicationDelegate {
             if let app, app.processIdentifier != getpid() { self?.lastOther = app }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy else { return }
+            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy || self.listener.continuous else { return }
             if Date().timeIntervalSince(self.lastEscape) < 0.6 {
-                self.runner.stop()
-                self.say("Stopped", linger: 2)
+                if self.runner.busy { self.runner.stop(); self.say("Stopped", linger: 2) }
+                else { self.stopAlways() }
                 self.lastEscape = .distantPast
             } else {
                 self.lastEscape = Date()
             }
         }
 
-        listener.onPartial = { [weak self] text in self?.say("Listening: \(text)") }
+        listener.onPartial = { [weak self] text in
+            guard let self, !self.runner.busy else { return }
+            if self.listener.continuous && (self.lines.last.map { !$0.hasPrefix("Listening") } ?? true) { self.lines = [] }
+            self.say("Listening: \(text)", linger: self.listener.continuous ? 3 : nil)
+        }
         runner.onAction = { [weak self] cmd, result in
             log("action: \(cmd) -> \(result)")
             if cmd.hasPrefix("say \""), cmd.hasSuffix("\"") {
@@ -510,25 +584,24 @@ final class App: NSObject, NSApplicationDelegate {
             log("odrun exited: \(why)")
             self?.say("Stopped: \(why)", linger: 6)
         }
-        // Hold to talk, or tap once to start and tap again to finish.
+        // Hold to talk. A tap turns always-on listening on or off.
         HotKey.onDown = { [weak self] in
             guard let self else { return }
             log("hotkey down")
-            if self.listening { self.stopListening() } else { self.pressedAt = Date(); self.startListening() }
+            if self.listener.continuous { self.stopAlways(); return }
+            self.pressedAt = Date()
+            self.startListening()
         }
         HotKey.onUp = { [weak self] in
-            guard let self else { return }
+            guard let self, self.listening else { return }
             let held = Date().timeIntervalSince(self.pressedAt)
             log(String(format: "hotkey up after %.2fs", held))
-            if self.listening && held >= 0.5 { self.stopListening() }
-            else if self.listening {
-                self.say("Listening… press ⇧⌘Space again when you're done")
-                let started = self.pressedAt
-                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
-                    guard let self, self.listening, self.pressedAt == started else { return }
-                    log("recording stopped after 60s")
-                    self.stopListening()
-                }
+            if held >= 0.5 {
+                self.stopListening()
+            } else {
+                self.listening = false
+                self.listener.stopContinuous()
+                self.startAlways()
             }
         }
         let registered = HotKey.register()
@@ -571,6 +644,37 @@ final class App: NSObject, NSApplicationDelegate {
             log("listen failed: \(error.localizedDescription)")
             say(error.localizedDescription, linger: 6)
         }
+    }
+
+    func startAlways() {
+        do {
+            try listener.startContinuous { [weak self] text in self?.heardAlways(text) }
+            status.button?.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "OpenDive listening")
+            lines = []
+            say("Always listening. Tap ⇧⌘Space or press Escape twice to stop", linger: 3)
+            log("always listening on")
+        } catch {
+            log("listen failed: \(error.localizedDescription)")
+            say(error.localizedDescription, linger: 6)
+        }
+    }
+
+    func stopAlways() {
+        listener.stopContinuous()
+        status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
+        lines = []
+        say("Stopped listening", linger: 2)
+        log("always listening off")
+    }
+
+    /// One utterance in always-on mode, acted on in whatever app is in front now.
+    func heardAlways(_ text: String) {
+        let words = text.split(separator: " ").count
+        guard words >= 2 else { log("ignored short speech: \"\(text)\""); return }
+        guard !runner.busy else { log("ignored while busy: \"\(text)\""); return }
+        target = NSWorkspace.shared.frontmostApplication
+        released = Date()
+        submit(text)
     }
 
     func stopListening() {
