@@ -323,7 +323,58 @@ def shortcut(spec):
     return "+".join(sorted({MODIFIER.get(m, m) for m in mods}) + [{"esc": "escape"}.get(key, key)])
 
 
+# The app actions are offered as API tools too. Inkling streams planned commands as text, but when it
+# hesitates it plans the step in its reasoning and writes nothing unless a tool exists for it:
+# vague VSCodium goals came back empty 2 of 2 without these tools, and pressed the right button
+# 6 of 6 with them. Each call becomes the same command line the text path runs.
+def _tool(name, description, **props):
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "required": [k for k in props if not props[k].pop("optional", False)], "properties": props}}}
+
+
+APP_TOOLS = [
+    _tool("press", "Press an element of the app by its role and label, exactly as the tree shows them.",
+          role={"type": "string", "description": "the role without the AX prefix, e.g. button, link"},
+          label={"type": "string", "description": "the label exactly as the tree shows it"}),
+    _tool("type", "Type text into a field of the app, optionally pressing Return after.",
+          role={"type": "string"}, label={"type": "string"}, text={"type": "string"},
+          enter={"type": "boolean", "optional": True}),
+    _tool("open", "Open a web address (http or https) in the app.", url={"type": "string"}),
+    _tool("key", "Press one keyboard shortcut in the app, e.g. cmd+t or escape.", shortcut={"type": "string"}),
+]
+APP_TOOL_NAMES = {t["function"]["name"] for t in APP_TOOLS}
+
+
+def app_tool_line(name, arguments):
+    """The command line for one app tool call, or None if it is malformed."""
+    try:
+        a = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(a, dict):
+        return None
+    q = lambda v: " ".join(str(v).replace('"', "'").split())  # noqa: E731
+    role = q(a.get("role", "")).replace(" ", "")
+    if name == "press" and role:
+        return f'press {role} "{q(a.get("label", ""))}"'
+    if name == "type" and role and a.get("text"):
+        return f'type {role} "{q(a.get("label", ""))}" "{q(a["text"])}"' + (" enter" if a.get("enter") else "")
+    if name == "open" and a.get("url"):
+        return f'open "{q(a["url"])}"'
+    if name == "key" and a.get("shortcut"):
+        return f'key {q(a["shortcut"]).lower().replace(" ", "")}'
+    return None
+
+
 # A command typed into a terminal runs with the owner's shell: never from a model line.
+def target_label(odax, line):
+    """The label of a set/type target: quoted in `ROLE "LABEL"` form, looked up for `#REF`."""
+    tok = line.split(None, 2)
+    if len(tok) > 1 and tok[1].startswith("#"):
+        return odax.q(f"get {tok[1]}").splitlines()[0] if odax else ""
+    return line.split('"')[1] if '"' in line else ""
+
+
 TERMINAL = re.compile(r"\b(terminal|console|shell|zsh|bash)\b", re.I)
 
 DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+delete", "cmd+opt+q", "cmd+opt+w",
@@ -343,11 +394,14 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
     reply, end, expect, info = [], None, None, {"turn": turn}
     for kind, val in stream_lines(messages, model, effort, max_tokens, endpoint, stop, tools):
         if kind == "tool_call":
-            line = fleet_mod.tool_line(*val)
-            if not line or not fleet_mod.COMMAND.match(line):
+            app_call = val[0] in APP_TOOL_NAMES
+            line = app_tool_line(*val) if app_call else fleet_mod.tool_line(*val)
+            if not line or not (CMD if app_call else fleet_mod.COMMAND).match(line):
                 # The model must learn why its call did nothing, not see "(none ran)".
                 log.append({"t": round(time.perf_counter() - t0, 3), "turn": turn, "cmd": f"{val[0]} {val[1]}",
-                            "res": "err malformed call: tell needs a ref from the list (A1, A2, ...) and text; "
+                            "res": f"err malformed {val[0]} call: give the role and label exactly as the tree shows "
+                                   "them" if app_call else
+                                   "err malformed call: tell needs a ref from the list (A1, A2, ...) and text; "
                                    "dispatch needs a worker name and a task"})
                 continue
             kind, val = "line", line
@@ -389,7 +443,7 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                     print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
             elif odax and CMD.match(line):
                 denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
-                terminal = line.startswith(("set ", "type ")) and TERMINAL.search(line.split('"')[1] if '"' in line else "")
+                terminal = line.startswith(("set ", "type ")) and TERMINAL.search(target_label(odax, line))
                 res = "err this shortcut quits, closes or deletes; not sent" if denied else \
                     "err OpenDive does not type into terminals" if terminal else \
                     (odax.q(line).splitlines() or ["err no reply from odax"])[0]
@@ -475,13 +529,14 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
                 raise
             print(f"fleet unavailable: {e}", file=sys.stderr)
             fleet, agents_now, related_now = None, "", ""
-    tools = fleet_mod.tools_for(goal) if fleet else None
+    agent_tools = fleet_mod.tools_for(goal) if fleet else None
+    tools = ((APP_TOOLS if odax else []) + (agent_tools or [])) or None
     if fleet:
-        offered = " or ".join(f"`{t['function']['name']}`" for t in tools or [])
+        offered = " or ".join(f"`{t['function']['name']}`" for t in agent_tools or [])
         tool_rule = (f"To {'message an agent' if 'tell' in offered else ''}"
                      f"{' or ' if 'tell' in offered and 'dispatch' in offered else ''}"
-                     f"{'start a new one' if 'dispatch' in offered else ''}, call the {offered} tool; "
-                     "you see the outcome next turn.") if tools else \
+                     f"{'start a new agent' if 'dispatch' in offered else ''}, call the {offered} tool; "
+                     "you see the outcome next turn.") if agent_tools else \
             ("This request does not ask to message or start an agent, so you cannot; if that seems to be "
              "what the owner wants, `say` a short question asking them to say so.")
         content = FLEET_PROMPT.format(tool_rule=tool_rule,
@@ -525,6 +580,9 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
             if fleet and any(e.get("turn") == turn and fleet_mod.COMMAND.match(e.get("cmd", "")) for e in log):
                 note += ("Tell the owner the outcome in one `say` line, then `done`. Do not repeat an action "
                          "or add one the goal did not ask for.\n")
+            elif fleet and any(e.get("turn") == turn and "cmd" in e for e in log):
+                note += ("If the goal is met now, `say` in one line what the owner can see, then `done`; "
+                         "otherwise take the next step. Do not press a toggle you already pressed.\n")
             updated = f"Updated tree:\n{now_tree}\n\n" if odax else ""
             messages += [{"role": "assistant", "content": "\n".join(reply)},
                          {"role": "user", "content": f"{note}Results of your commands:\n{results or '(none ran)'}\n\n"

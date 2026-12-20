@@ -83,10 +83,12 @@ TOOLS = [
 # The owner's own words must ask for an agent action before the model may take one: a vague or
 # one-word goal ("Yes", "review the report") with the tools on offer made Inkling message or start
 # agents nobody asked for. Only the goal is read, never earlier conversation.
-ASKS_TELL = re.compile(r"\b(tell|ask|message|ping|reply to|answer|let\s+(\S+\s+){1,4}know|go ahead|approve|"
+ASKS_TELL = re.compile(r"\b(tell|ask|message|ping|reply to|respond to|answer|write to|send\s+(\S+\s+){1,4}"
+                       r"(a\s+)?(note|message|reply)|say (yes|no) to|let\s+(\S+\s+){1,4}know|go ahead|approve|"
                        r"proceed)\b", re.I)
-ASKS_DISPATCH = re.compile(r"\b(start|spin up|launch|dispatch|kick off|new agent|have (a|an|another)( new)? agent|"
-                           r"get (a|an) agent|set up an agent)\b", re.I)
+ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |this )?off|new agent|"
+                           r"(have|get) (a|an|another)( new)? agent|set up an agent|(run|start) (a )?(new )?session|"
+                           r"run (this|it) on)\b", re.I)
 
 
 def tools_for(goal):

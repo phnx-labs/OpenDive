@@ -92,6 +92,26 @@ class Gate(unittest.TestCase):
         self.assertFalse(odrun.TERMINAL.search("Search"))
 
 
+class AppTools(unittest.TestCase):
+    def test_calls_become_the_text_commands(self):
+        cases = [("press", {"role": "menu bar item", "label": "File"}, 'press menubaritem "File"'),
+                 ("type", {"role": "textField", "label": "Search", "text": "lofi", "enter": True},
+                  'type textField "Search" "lofi" enter'),
+                 ("open", {"url": "https://example.com/"}, 'open "https://example.com/"'),
+                 ("key", {"shortcut": "Cmd + T"}, "key cmd+t")]
+        for name, args, line in cases:
+            self.assertEqual(odrun.app_tool_line(name, json.dumps(args)), line)
+            self.assertRegex(line, odrun.CMD)
+        self.assertIsNone(odrun.app_tool_line("press", json.dumps({"label": "x"})))
+
+    def test_a_numbered_terminal_target_is_found(self):
+        class Odax:
+            def q(self, cmd):
+                return '12 AXTextArea "Terminal 1, zsh" @0,0,1,1\nok'
+        self.assertTrue(odrun.TERMINAL.search(odrun.target_label(Odax(), 'set #12 "ls"')))
+        self.assertFalse(odrun.TERMINAL.search(odrun.target_label(None, 'set textfield "Message" "bash tips"')))
+
+
 class Shortcuts(unittest.TestCase):
     def test_quit_close_delete_are_denied_in_any_spelling(self):
         for spec in ("cmd+q", "Command+W", "shift+cmd+delete", "alt+cmd+esc", "ctrl+cmd+q"):
