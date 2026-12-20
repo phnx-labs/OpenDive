@@ -338,7 +338,16 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
     tools = fleet_mod.TOOLS if fleet else None
     for kind, val in stream_lines(messages, model, effort, max_tokens, endpoint, stop, tools):
         if kind == "tool_call":
-            kind, val = "line", fleet_mod.tool_line(*val) or f"err malformed {val[0]} call"
+            line = fleet_mod.tool_line(*val)
+            if not line or not fleet_mod.COMMAND.match(line):
+                # The model must learn why its call did nothing, not see "(none ran)".
+                log.append({"t": round(time.perf_counter() - t0, 3), "turn": turn, "cmd": f"{val[0]} {val[1]}",
+                            "res": "err malformed call: tell needs a ref from the list (A1, A2, ...) and text; "
+                                   "dispatch needs a worker name and a task"})
+                continue
+            kind, val = "line", line
+        elif end is not None:
+            continue  # after `done` or `check`, only tool calls (sent last) still count
         if kind == "cut_off":
             info["cut_off"] = True
         elif kind == "first_token":
@@ -384,7 +393,8 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
             elif line in ("done", "check") or line.startswith("fail") or (stop and line == "wait"):
                 end = line
                 info["decided_s"] = round(time.perf_counter() - ts, 3)
-                break
+                if not tools:
+                    break  # nothing more can arrive that counts; with tools, read on for calls
             else:
                 log.append({"t": round(time.perf_counter() - t0, 3), "ignored": line})
     info["turn_s"] = round(time.perf_counter() - ts, 3)
@@ -449,7 +459,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e)
     tree = lambda: odax.render() if odax else ""  # noqa: E731
     if fleet:
-        fleet.goal = goal
+        fleet.start(goal)
         agents, related = POOL.submit(fleet.snapshot), POOL.submit(fleet.related, goal)
         try:
             agents_now, related_now = agents.result(), related.result()

@@ -17,13 +17,14 @@ Commands, one line each, as the model writes them:
 import json
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 NOISE = ("Generate a concise", "Guardian review")
 NEEDS_YOU = re.compile(r"out of disk|needs? (you|your)|waiting (on|for) you|your call|blocked on you|none (are|is) sent|"
                        r"not sent yet|please run /login|only you can", re.I)
-COMMAND = re.compile(r'^(tell\s+A\d+\s+"[^"-][^"]*"|dispatch\s+[a-z0-9][a-z0-9-]*\s+"[^"-][^"]*")$')
+COMMAND = re.compile(r'^(tell\s+A\d+\s+"[^"-][^"]*"|dispatch\s+[a-z0-9][a-z0-9.-]*\s+"[^"-][^"]*")$')
 LOGS = Path.home() / ".agents/scratch/opendive-dispatch"
 
 
@@ -85,11 +86,13 @@ def tool_line(name, arguments):
         a = json.loads(arguments or "{}")
     except json.JSONDecodeError:
         return None
-    q = lambda v: str(v).replace('"', "'").replace("\n", " ").strip()  # noqa: E731
+    if not isinstance(a, dict):
+        return None
+    q = lambda v: " ".join(str(v).replace('"', "'").split()).lstrip("-").strip()  # noqa: E731
     if name == "tell" and a.get("ref") and a.get("text"):
-        return f'tell {q(a["ref"])} "{q(a["text"])}"'
+        return f'tell {q(a["ref"]).upper()} "{q(a["text"])}"'
     if name == "dispatch" and a.get("device") and a.get("task"):
-        return f'dispatch {q(a["device"])} "{q(a["task"])}"'
+        return f'dispatch {q(a["device"]).lower()} "{q(a["task"])}"'
     return None
 
 
@@ -113,7 +116,8 @@ def rows_text(rows, limit):
 class Fleet:
     def __init__(self, since="6h", limit=20, goal=""):
         self.since, self.limit, self.refs, self.goal = since, limit, {}, goal
-        self.done = {}  # tell and dispatch lines already run for this goal, with their results
+        self.done = {}  # tell and dispatch lines run for the current goal, with their results
+        self.lock = threading.Lock()
 
     def snapshot(self):
         """Prompt lines for the sessions worth the owner's attention, newest first: live ones
@@ -160,10 +164,16 @@ class Fleet:
     def run(self, line):
         """Runs one fleet command line; returns a one-line result for the model. The same tell or
         dispatch twice in one goal runs once: a model that reads a failure may simply retry it."""
-        if line in self.done:
-            return f"err already ran this for this goal ({self.done[line]}); not repeated"
+        with self.lock:  # reserve before running: two identical calls in one reply run once
+            if line in self.done:
+                return f"err already ran this for this goal ({self.done[line]}); not repeated"
+            self.done[line] = "still running"
         self.done[line] = res = self._run(line)
         return res
+
+    def start(self, goal):
+        """A new goal: its own keywords and its own once-only record (one Fleet serves many requests)."""
+        self.goal, self.done = goal, {}
 
     def _run(self, line):
         if m := re.match(r'^tell\s+(A\d+)\s+"([^"]+)"$', line):
@@ -183,7 +193,7 @@ class Fleet:
             if '"ok":true' in mailed.stdout.replace(" ", ""):
                 return f'sent: left in the mailbox of "{r.get("title")}" on {dev}, read at its next step'
             return "err not sent: " + (typed.stderr or mailed.stderr or mailed.stdout)[-160:].strip()
-        if m := re.match(r'^dispatch\s+([a-z0-9-]+)\s+"([^"]+)"$', line):
+        if m := re.match(r'^dispatch\s+([a-z0-9][a-z0-9.-]*)\s+"([^"]+)"$', line):
             if m[1] not in workers():
                 return f"err {m[1]} is not a worker machine; workers: {', '.join(sorted(workers())) or 'none online'}"
             LOGS.mkdir(parents=True, exist_ok=True)
