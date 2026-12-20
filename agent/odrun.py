@@ -405,6 +405,36 @@ def target_label(odax, line):
     return line.split('"')[1] if '"' in line else ""
 
 
+# Controls that close, cancel or remove, and Escape, change what the owner has open. On a vague
+# question the model pressed Escape and a "Close (Escape)" button in the owner's editor; they now
+# need the goal itself to ask for closing, cancelling or removing something, on any run from the
+# menu-bar app (SERVING, with or without a fleet) and on fleet runs.
+CLOSING = re.compile(r"\b(close|closes|cancel|dismiss|discard|delete|remove|quit|exit|hide|minimi[sz]e|"
+                     r"clear all|trash)\b", re.I)
+ASKS_CLOSE = re.compile(r"\b(close|cancel|dismiss|discard|delete|remove|quit|exit|hide|minimi[sz]e|escape|"
+                        r"clear|trash|get rid of)\b", re.I)
+
+
+# Shortcuts that close, hide or minimize a window, tab or sheet (beyond DENIED_KEYS, which are never sent).
+CLOSING_KEYS = {shortcut(k) for k in ("escape", "cmd+shift+w", "ctrl+w", "cmd+.", "cmd+h", "cmd+m", "cmd+opt+h",
+                                      "cmd+opt+m", "ctrl+f4", "cmd+delete")}
+
+
+def asks_close(goal):
+    """Whether the goal asks to close, cancel or remove something; "did it remove X?" does not."""
+    return any(not re.search(r"(\bnot|n't|\bnever|\bwithout|\bdid|\bdoes|\bwas|\bwere|\bbeen|\bwhether|\bif|"
+                             r"\bhopefully)\b[\w\s']{0,15}$",
+                             goal[:m.start()], re.I)
+               for m in ASKS_CLOSE.finditer(goal or ""))
+
+
+def closes(odax, line):
+    """Whether a command presses a closing control or sends Escape."""
+    if line.startswith("key "):
+        return shortcut(line.split(None, 1)[1]) in CLOSING_KEYS
+    return line.startswith("press ") and bool(CLOSING.search(target_label(odax, line)))
+
+
 # A command typed into a terminal runs with the owner's shell: never from a model line.
 TERMINAL = re.compile(r"\b(terminal|console|shell|zsh|bash)\b", re.I)
 
@@ -415,7 +445,7 @@ FLEET_WAIT_S = 90  # a tell can make two 30s CLI calls
 
 
 def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpoint=MODEL, stop=None, fleet=None,
-        tools=None):
+        tools=None, allow_close=True):
     """Streams one reply, running each command line the moment it is complete.
     `stop()` turning true cuts the reply off; its remaining lines never run.
     With a fleet, `say` lines print at once and fleet commands run in worker threads;
@@ -475,8 +505,10 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
             elif odax and CMD.match(line):
                 denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
                 terminal = line.startswith(("set ", "type ")) and TERMINAL.search(target_label(odax, line))
+                closing = not allow_close and closes(odax, line)
                 res = "err this shortcut quits, closes or deletes; not sent" if denied else \
                     "err OpenDive does not type into terminals" if terminal else \
+                    "err not pressed: the owner did not ask to close, cancel or remove anything" if closing else \
                     (odax.q(line).splitlines() or ["err no reply from odax"])[0]
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
@@ -592,7 +624,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     try:
         for turn in range(first, first + max_turns):
             reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, fleet=fleet,
-                                           tools=tools)
+                                           tools=tools, allow_close=not (fleet or SERVING) or asks_close(goal))
             turns.append(info)
             settle_fleet(log, t0, verbose)
             if odax:
