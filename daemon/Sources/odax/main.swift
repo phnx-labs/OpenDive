@@ -139,19 +139,29 @@ func pressShortcut(pid: pid_t, spec: String) -> String? {
     return spec
 }
 
-/// Opens a URL with the app this daemon serves, without bringing it to the front.
+/// Opens a URL with the app this daemon serves, without bringing it to the front. Any scheme the
+/// app accepts; odrun only lets the model open http(s) URLs.
 func openURL(pid: pid_t, _ raw: String) -> String? {
     guard let url = URL(string: raw), url.scheme != nil,
           let app = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return nil }
     let cfg = NSWorkspace.OpenConfiguration()
     cfg.activates = false
     let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
     var failure: Error?
-    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg) { _, err in failure = err; done.signal() }
+    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg) { _, err in
+        lock.lock(); failure = err; lock.unlock()
+        done.signal()
+    }
     // The completion arrives on another queue; keep the run loop turning while we wait.
     let deadline = Date().addingTimeInterval(5)
-    while done.wait(timeout: .now()) == .timedOut && Date() < deadline { CFRunLoopRunInMode(.defaultMode, 0.01, true) }
-    return failure == nil ? raw : nil
+    var completed = false
+    while !completed && Date() < deadline {
+        completed = done.wait(timeout: .now()) == .success
+        if !completed { CFRunLoopRunInMode(.defaultMode, 0.01, true) }
+    }
+    lock.lock(); defer { lock.unlock() }
+    return completed && failure == nil ? raw : nil
 }
 
 func handle(_ tree: AXTree, _ text: String) -> String {

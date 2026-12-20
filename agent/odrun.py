@@ -295,6 +295,18 @@ def norm(s):
 
 
 SAY = re.compile(r'^say\s+"(.*)"$')
+# Shortcuts that quit, close or delete: a model line naming one never reaches the app.
+MODIFIER = {"command": "cmd", "option": "opt", "alt": "opt", "control": "ctrl"}
+
+
+def shortcut(spec):
+    """`shift+cmd+Delete` -> `cmd+shift+delete`: modifiers named one way and sorted, key last."""
+    *mods, key = spec.lower().split("+")
+    return "+".join(sorted({MODIFIER.get(m, m) for m in mods}) + [{"esc": "escape"}.get(key, key)])
+
+
+DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+delete", "cmd+opt+q", "cmd+opt+w",
+                                    "ctrl+cmd+q", "cmd+opt+escape")}
 POOL = ThreadPoolExecutor(4)
 FLEET_WAIT_S = 90  # a tell can make two 30s CLI calls
 
@@ -335,7 +347,9 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
             elif m := EXPECT.match(line):
                 expect = m[1]
             elif odax and CMD.match(line):
-                res = (odax.q(line).splitlines() or ["err no reply from odax"])[0]
+                denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
+                res = "err this shortcut quits, closes or deletes; not sent" if denied else \
+                    (odax.q(line).splitlines() or ["err no reply from odax"])[0]
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
                 if verbose:
