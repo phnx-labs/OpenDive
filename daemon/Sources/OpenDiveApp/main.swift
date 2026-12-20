@@ -1,4 +1,4 @@
-// OpenDive menu-bar app: hold Control+Option+Space, say what you want, let go.
+// OpenDive menu-bar app: hold Control+Shift+Space, say what you want, let go.
 // Speech becomes text on this Mac (Apple's recognizer, on device when the Mac
 // supports it), the text goes to a warm `odrun.py --serve` process, and odax
 // presses the controls in the app that was in front. A pill at the top of the
@@ -69,7 +69,8 @@ final class HotKey {
     static var onDown: () -> Void = {}
     static var onUp: () -> Void = {}
 
-    static func register() {
+    /// False when another app already holds the shortcut (Skydive uses Control+Option+Space).
+    static func register() -> Bool {
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
@@ -77,8 +78,9 @@ final class HotKey {
             return noErr
         }, 2, &types, nil, nil)
         var ref: EventHotKeyRef?
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey),
-                            EventHotKeyID(signature: OSType(0x4F444956), id: 1), GetApplicationEventTarget(), 0, &ref)
+        return RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey),
+                                   EventHotKeyID(signature: OSType(0x4F444956), id: 1), GetApplicationEventTarget(),
+                                   0, &ref) == noErr
     }
 }
 
@@ -245,7 +247,7 @@ final class App: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Hold ⌃⌥Space and talk", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Hold ⌃⇧Space and talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Type a request…", action: #selector(typeRequest), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: keyStatus(), action: nil, keyEquivalent: "")
@@ -273,7 +275,7 @@ final class App: NSObject, NSApplicationDelegate {
         runner.onExit = { [weak self] why in self?.say("Stopped: \(why)", linger: 6) }
         HotKey.onDown = { [weak self] in self?.startListening() }
         HotKey.onUp = { [weak self] in self?.stopListening() }
-        HotKey.register()
+        if !HotKey.register() { say("Control+Shift+Space is taken by another app; use Type a request…", linger: 8) }
 
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
