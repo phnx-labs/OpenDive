@@ -407,7 +407,8 @@ def target_label(odax, line):
 
 # Controls that close, cancel or remove, and Escape, change what the owner has open. On a vague
 # question the model pressed Escape and a "Close (Escape)" button in the owner's editor; they now
-# need the goal itself to ask for closing, cancelling or removing something.
+# need the goal itself to ask for closing, cancelling or removing something, on any run from the
+# menu-bar app (SERVING, with or without a fleet) and on fleet runs.
 CLOSING = re.compile(r"\b(close|closes|cancel|dismiss|discard|delete|remove|quit|exit|hide|minimi[sz]e|"
                      r"clear all|trash)\b", re.I)
 ASKS_CLOSE = re.compile(r"\b(close|cancel|dismiss|discard|delete|remove|quit|exit|hide|minimi[sz]e|escape|"
@@ -617,7 +618,7 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     try:
         for turn in range(first, first + max_turns):
             reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, fleet=fleet,
-                                           tools=tools, allow_close=not fleet or asks_close(goal))
+                                           tools=tools, allow_close=not (fleet or SERVING) or asks_close(goal))
             turns.append(info)
             settle_fleet(log, t0, verbose)
             if odax:
