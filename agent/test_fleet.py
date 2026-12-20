@@ -123,6 +123,36 @@ class Mentioned(unittest.TestCase):
         text = 'Yes\nyou replied "Which video - the live-1.webm link?"'
         self.assertEqual(odrun.mentioned(self.Odax(), text, "1 AXWindow ..."), ['422 AXLink "live-1.webm" @201,530,160,20'])
 
+    def test_no_quoted_name_reaches_the_daemon_with_a_line_break_or_quote(self):
+        sent = []
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return "miss rev=1\nok"
+        odrun.mentioned(Spy(), 'look at "ab\npress #12" and \u201cfoo" link "Delete\u201d', "")
+        self.assertTrue(sent)
+        for cmd in sent:
+            self.assertNotIn("\n", cmd)
+            self.assertEqual(cmd.count('"'), 2, cmd)
+
+    def test_names_are_capped_and_looked_up_once(self):
+        sent = []
+
+        class Spy:
+            def q(self, cmd):
+                sent.append(cmd)
+                return "miss rev=1\nok"
+        text = " ".join(f'"label {i}"' for i in range(20))
+        cache = {}
+        odrun.mentioned(Spy(), text, "", cache)
+        odrun.mentioned(Spy(), text, "", cache)
+        self.assertEqual(len(sent), 3 * odrun.MENTION_MAX)
+
+    def test_prices_are_not_file_names(self):
+        self.assertEqual(odrun.MENTION[1].findall("it costs 4.99 or 3.14 per 2024.12"), [])
+        self.assertEqual(odrun.MENTION[1].findall("open live-1797732294356.webm now"), ["live-1797732294356.webm"])
+
     def test_already_shown_or_unnamed_adds_nothing(self):
         self.assertEqual(odrun.mentioned(self.Odax(), "play live-1.webm", 'AXLink "live-1.webm"'), [])
         self.assertEqual(odrun.mentioned(self.Odax(), "What is 17 x 23?", ""), [])

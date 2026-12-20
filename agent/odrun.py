@@ -366,27 +366,34 @@ def app_tool_line(name, arguments):
     return None
 
 
-# A command typed into a terminal runs with the owner's shell: never from a model line.
 # Quoted labels and file names are matched separately, so a file name inside a quoted sentence
-# is still found when the sentence itself is not a label.
-MENTION = (re.compile(r'"([^"]{3,80})"|\u201c([^\u201d]{3,80})\u201d'),
-           re.compile(r"\b([\w-]*\d[\w.-]*\.[a-z0-9]{2,5})\b", re.I))
+# is still found when the sentence itself is not a label. A name never contains a line break or a
+# double quote: odax runs each line of a request as its own command.
+MENTION = (re.compile(r'"([^"\r\n]{3,80})"|\u201c([^\u201d"\r\n]{3,80})\u201d'),
+           re.compile(r"\b([\w-]*\d[\w.-]*\.[a-z][a-z0-9]{1,4})\b", re.I))
+MENTION_MAX = 5
 
 
-def mentioned(odax, text, shown):
+def mentioned(odax, text, shown, cache=None):
     """Tree lines for things the goal or context names (a quoted label, a file name) that the
-    budgeted render left out: a large app tree can push the very link the owner means past it."""
-    out = []
+    budgeted render left out: a large app tree can push the very link the owner means past it.
+    At most MENTION_MAX names; `cache` keeps one run from looking a name up every turn."""
+    cache = {} if cache is None else cache
+    names = []
     for m in (m for rx in MENTION for m in rx.finditer(text or "")):
-        name = next(g for g in m.groups() if g)
+        name = " ".join(next(g for g in m.groups() if g).replace('"', "'").split())
+        if name and name not in names:
+            names.append(name)
+    out = []
+    for name in names[:MENTION_MAX]:
         if name in shown:
             continue
-        hit = next((h for q in (f'find link "{name}"', f'find button "{name}"', f'find "{name}"')
-                    if (h := (odax.q(q).splitlines() or [""])[0]).startswith("hit ")), "")
-        if hit:
-            line = hit[4:].split(" rev=")[0]
-            if line not in out:
-                out.append(line)
+        if name not in cache:
+            cache[name] = next((h[4:].split(" rev=")[0] for q in (f'find link "{name}"', f'find button "{name}"',
+                                                                   f'find "{name}"')
+                                if (h := (odax.q(q).splitlines() or [""])[0]).startswith("hit ")), "")
+        if cache[name] and cache[name] not in out:
+            out.append(cache[name])
     return out
 
 
@@ -398,6 +405,7 @@ def target_label(odax, line):
     return line.split('"')[1] if '"' in line else ""
 
 
+# A command typed into a terminal runs with the owner's shell: never from a model line.
 TERMINAL = re.compile(r"\b(terminal|console|shell|zsh|bash)\b", re.I)
 
 DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+delete", "cmd+opt+q", "cmd+opt+w",
@@ -541,11 +549,13 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
         t0 = time.perf_counter()
     early = sum(1 for e in log if "cmd" in e)
     ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e)
+    found = {}  # named elements looked up once per run
+
     def tree():
         if not odax:
             return ""
         shown = odax.render()
-        extra = mentioned(odax, f"{goal}\n{context}", shown)
+        extra = mentioned(odax, f"{goal}\n{context}", shown, found)
         return shown + ("\nAlso on screen, named in the request:\n" + "\n".join(extra) if extra else "")
     if fleet:
         fleet.start(goal)
