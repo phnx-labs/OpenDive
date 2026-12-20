@@ -530,6 +530,9 @@ final class App: NSObject, NSApplicationDelegate {
     var released = Date()
     var listening = false
     var pressedAt = Date.distantPast
+    /// The previous request and reply, sent along with the next request for a minute.
+    var lastExchange: (goal: String, reply: String, at: Date)?
+    var lastGoal = ""
     var lastEscape = Date.distantPast
     var typeWindow: NSPanel?
 
@@ -670,7 +673,8 @@ final class App: NSObject, NSApplicationDelegate {
     /// One utterance in always-on mode, acted on in whatever app is in front now.
     func heardAlways(_ text: String) {
         let words = text.split(separator: " ").count
-        guard words >= 2 else { log("ignored short speech: \"\(text)\""); return }
+        let answering = lastExchange.map { $0.reply.hasSuffix("?") && Date().timeIntervalSince($0.at) < 60 } ?? false
+        guard words >= 2 || answering else { log("ignored short speech: \"\(text)\""); return }
         guard !runner.busy else { log("ignored while busy: \"\(text)\""); return }
         target = NSWorkspace.shared.frontmostApplication
         released = Date()
@@ -691,10 +695,17 @@ final class App: NSObject, NSApplicationDelegate {
         guard !goal.isEmpty else { say("Didn't catch that", linger: 2); return }
         guard let target, target.processIdentifier != getpid() else { say("No app in front to act on", linger: 3); return }
         lines = ["\(target.localizedName ?? "App"): “\(goal)”"]
-        do { try runner.send(app: target, goal: goal) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
+        lastGoal = goal
+        var withContext = goal
+        if let last = lastExchange, Date().timeIntervalSince(last.at) < 60 {
+            withContext = "(Just before, the user said \"\(last.goal)\" and you replied \"\(last.reply)\".) \(goal)"
+        }
+        do { try runner.send(app: target, goal: withContext) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
     }
 
     func finished(_ r: [String: Any]) {
+        let reply = ((r["said"] as? [String]) ?? []).joined(separator: " ")
+        lastExchange = (goal: lastGoal, reply: reply.isEmpty ? "(done)" : reply, at: Date())
         let status = r["status"] as? String ?? "?"
         let since = Date().timeIntervalSince(released)
         if status == "done" {
