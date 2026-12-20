@@ -433,7 +433,10 @@ def serve(model, effort):
     one JSON result per stdout line. Action lines go to stderr as they run. The model
     connection and one odax per (pid, web) stay warm between requests."""
     daemons = {}
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so `finally` closes every odax
+    def stop(*_):
+        raise KeyboardInterrupt  # not caught per request, so the loop ends and `finally` closes every odax
+
+    signal.signal(signal.SIGTERM, stop)
     try:
         for line in sys.stdin:
             try:
@@ -453,6 +456,8 @@ def serve(model, effort):
             except (Exception, SystemExit) as e:
                 out = {"status": f"fail {e}"}
             print(json.dumps(out), flush=True)
+    except KeyboardInterrupt:
+        pass
     finally:
         for odax in daemons.values():
             odax.close()

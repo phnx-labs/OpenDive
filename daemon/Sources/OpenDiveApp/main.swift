@@ -400,7 +400,6 @@ final class App: NSObject, NSApplicationDelegate {
         typeWindow?.close()
         typeWindow = nil
         target?.activate()
-        lines = []
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.released = Date()
             self?.submit(text, spoken: false)
@@ -408,6 +407,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 }
 
+signal(SIGPIPE, SIG_IGN)  // a write to odrun's dead stdin pipe must throw, not kill the app
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate
