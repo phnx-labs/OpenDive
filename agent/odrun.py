@@ -367,14 +367,17 @@ def app_tool_line(name, arguments):
 
 
 # A command typed into a terminal runs with the owner's shell: never from a model line.
-MENTION = re.compile(r'"([^"]{3,80})"|\u201c([^\u201d]{3,80})\u201d|\b([\w-]*\d[\w.-]*\.[a-z0-9]{2,5})\b', re.I)
+# Quoted labels and file names are matched separately, so a file name inside a quoted sentence
+# is still found when the sentence itself is not a label.
+MENTION = (re.compile(r'"([^"]{3,80})"|\u201c([^\u201d]{3,80})\u201d'),
+           re.compile(r"\b([\w-]*\d[\w.-]*\.[a-z0-9]{2,5})\b", re.I))
 
 
 def mentioned(odax, text, shown):
     """Tree lines for things the goal or context names (a quoted label, a file name) that the
     budgeted render left out: a large app tree can push the very link the owner means past it."""
     out = []
-    for m in MENTION.finditer(text or ""):
+    for m in (m for rx in MENTION for m in rx.finditer(text or "")):
         name = next(g for g in m.groups() if g)
         if name in shown:
             continue
