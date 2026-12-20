@@ -268,7 +268,9 @@ final class Listener {
             if AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                     &id, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr { micName = mic.name }
         }
-        let format = engine.inputNode.outputFormat(forBus: 0)
+        // After switching device the node's output format still describes the old mic;
+        // the input format is the new device's, and a tap in the wrong one gets no buffers.
+        let format = engine.inputNode.inputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw failure("No microphone found") }
         session += 1
         let mine = session
@@ -534,6 +536,7 @@ final class App: NSObject, NSApplicationDelegate {
         do {
             try listener.start()
             listening = true
+            log("recording")
             say("Listening\(listener.onDevice ? "" : " (Apple server recognition)")…")
         } catch {
             log("listen failed: \(error.localizedDescription)")
@@ -542,7 +545,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func stopListening() {
-        guard listening else { return }
+        guard listening else { log("hotkey up while not recording"); return }
         listening = false
         released = Date()
         listener.stop { [weak self] text in self?.submit(text) }
