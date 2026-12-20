@@ -60,8 +60,44 @@ def launched(proc, log, device):
     return f"launching on {device}, not confirmed after {LAUNCH_WAIT_S}s; log {log}"
 
 
+# tell and dispatch go to the model as API tools: Inkling plans them in its reasoning and then
+# writes nothing when they are offered only as text lines (9 of 9 dispatch goals empty; 4 of 4
+# called as tools). Each call becomes the same command line `run()` takes.
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "tell", "description": "Send a message to a running agent from the list, by its ref (A1, A2, ...). "
+                                       "Only an agent the owner's goal names or describes.",
+        "parameters": {"type": "object", "required": ["ref", "text"], "properties": {
+            "ref": {"type": "string", "description": "the agent's ref from the list, e.g. A3"},
+            "text": {"type": "string", "description": "the message, written as the owner would say it"}}}}},
+    {"type": "function", "function": {
+        "name": "dispatch", "description": "Start a new agent, in plan mode, on a worker machine for new work. "
+                                           "Never on the owner's own computer.",
+        "parameters": {"type": "object", "required": ["device", "task"], "properties": {
+            "device": {"type": "string", "description": "the worker machine's name"},
+            "task": {"type": "string", "description": "what the new agent should do"}}}}},
+]
+
+
+def tool_line(name, arguments):
+    """The command line for one tool call, or None if it is malformed."""
+    try:
+        a = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        return None
+    q = lambda v: str(v).replace('"', "'").replace("\n", " ").strip()  # noqa: E731
+    if name == "tell" and a.get("ref") and a.get("text"):
+        return f'tell {q(a["ref"])} "{q(a["text"])}"'
+    if name == "dispatch" and a.get("device") and a.get("task"):
+        return f'dispatch {q(a["device"])} "{q(a["task"])}"'
+    return None
+
+
 STOPWORDS = set("is the a an did do does any on of to my me for what whats how has have was were be it its in "
                 "done finish finished progress update status there can could you your our we i are".split())
+# Words that say what to do, not which agent: never enough to name one for `tell`.
+GENERIC = set("tell ask message agent agents session sessions go ahead proceed continue yes ok okay please "
+              "start new run with that this them it and or now".split())
 
 
 def keywords(goal):
@@ -77,6 +113,7 @@ def rows_text(rows, limit):
 class Fleet:
     def __init__(self, since="6h", limit=20, goal=""):
         self.since, self.limit, self.refs, self.goal = since, limit, {}, goal
+        self.done = {}  # tell and dispatch lines already run for this goal, with their results
 
     def snapshot(self):
         """Prompt lines for the sessions worth the owner's attention, newest first: live ones
@@ -105,7 +142,7 @@ class Fleet:
         """Whether the goal names this agent: a goal keyword in its title. A last line that merely
         mentions the topic (a manager summarizing another agent) does not count."""
         title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (self.refs[ref].get("title") or "").lower()))
-        return bool(title & set(keywords(self.goal).split()))
+        return bool(title & (set(keywords(self.goal).split()) - GENERIC))
 
     def related(self, goal, limit=6):
         """Prompt lines for the last 14 days of sessions matching the goal's keywords, one per title.
@@ -121,7 +158,14 @@ class Fleet:
         return rows_text(rows, limit) or f"(no sessions mention {q!r})"
 
     def run(self, line):
-        """Runs one fleet command line; returns a one-line result for the model."""
+        """Runs one fleet command line; returns a one-line result for the model. The same tell or
+        dispatch twice in one goal runs once: a model that reads a failure may simply retry it."""
+        if line in self.done:
+            return f"err already ran this for this goal ({self.done[line]}); not repeated"
+        self.done[line] = res = self._run(line)
+        return res
+
+    def _run(self, line):
         if m := re.match(r'^tell\s+(A\d+)\s+"([^"]+)"$', line):
             r = self.refs.get(m[1])
             if not r:

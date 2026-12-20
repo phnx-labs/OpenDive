@@ -125,10 +125,12 @@ OpenDive asks how close open components can get.
   searches the last 14 days of sessions for the goal's keywords, about 0.3s
   in parallel. Both go into the prompt, so "what are my agents doing?" or
   "did the logo redesign finish?" is answered in one model call. The model
-  can also write `tell REF "TEXT"` (message an agent the goal names: typed
-  into its terminal, else left in its mailbox) and `dispatch DEVICE "TASK"`
-  (start a plan-mode agent on a machine registered as a worker, never your
-  own computer). Its answer streams as `say` lines. With `--app` it can do
+  can also call two API tools: `tell` (message an agent the goal names:
+  typed into its terminal, else left in its mailbox) and `dispatch` (start a
+  plan-mode agent on a machine registered as a worker, never your own
+  computer). Inkling takes these actions through its tool channel; offered
+  as text lines it planned them and wrote nothing (9 of 9 dispatch goals).
+  Each runs at most once per goal. Its answer streams as `say` lines. With `--app` it can do
   both in one goal: Mac actions stay in the background.
 
   ```bash
