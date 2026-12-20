@@ -46,6 +46,13 @@ python3 agent/odrun.py --app Calculator --task "What is 17 x 23?"
 Calculator must be running. odrun prints each command with its time and
 result, then a JSON summary.
 
+Checks that need no model, no live sessions and no permissions (tool calls,
+once-per-goal, agent naming, blocked shortcuts):
+
+```bash
+python3 -m unittest agent/test_fleet.py
+```
+
 ## Where to start
 
 The [roadmap](README.md#roadmap) and the "Planned or experimental" list in
