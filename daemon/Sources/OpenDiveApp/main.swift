@@ -277,6 +277,7 @@ final class Listener {
     /// speaker pauses for `gap` seconds.
     func startContinuous(gap: Double = 0.8, _ utterance: @escaping (String) -> Void) throws {
         try openMic()
+        quickFailures = 0
         onUtterance = utterance
         pauseGap = gap
         recognize()

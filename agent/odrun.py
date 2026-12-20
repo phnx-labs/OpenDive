@@ -422,14 +422,22 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     if fleet:
         fleet.goal = goal
         agents, related = POOL.submit(fleet.snapshot), POOL.submit(fleet.related, goal)
+        try:
+            agents_now, related_now = agents.result(), related.result()
+        except Exception as e:  # a broken `sessions` or `agents` must not sink an app request
+            if not app:
+                raise
+            print(f"fleet unavailable: {e}", file=sys.stderr)
+            fleet, agents_now, related_now = None, "", ""
+    if fleet:
         content = FLEET_PROMPT.format(
             app_role=f" and operate the macOS app {app} through its accessibility tree" if app else "",
-            app_commands=APP_COMMANDS.format(app=app) if app else "", agents=agents.result(), related=related.result(),
+            app_commands=APP_COMMANDS.format(app=app) if app else "", agents=agents_now, related=related_now,
             app_tree=f"\n{app} tree (each line is `REF ROLE \"LABEL\" @X,Y,W,H`):\n{tree()}\n" if app else "", goal=goal)
     else:
         content = PROMPT.format(app=app, tree=tree(), goal=goal)
     if context:
-        content = f"{context}\n\n{content}"
+        content += f"\n\n{context}"  # after the static instructions, so their prefix stays cacheable
     if ran:
         content += (f"\n\nWhile you listened to the goal, these commands already ran:\n{ran}\n"
                     "The tree above shows the state after them. Do not repeat them; continue from here.")
