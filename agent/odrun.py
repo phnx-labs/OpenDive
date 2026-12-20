@@ -282,7 +282,7 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                 log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
                 if verbose:
                     print(f"  {now - t0:6.3f}s {line} -> {res}", file=sys.stderr)
-            elif line in ("done", "check", "wait") or line.startswith("fail"):
+            elif line in ("done", "check") or line.startswith("fail") or (stop and line == "wait"):
                 end = line
                 info["decided_s"] = round(time.perf_counter() - ts, 3)
                 break

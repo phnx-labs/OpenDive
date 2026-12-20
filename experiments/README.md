@@ -608,14 +608,21 @@ How it works (`GoalFeed`, `listen` and `act` in `agent/odrun.py`):
   already call for that are easy to undo, and ends with `wait`. It must not
   finish a number or search text that later words could extend, or submit,
   send, delete, buy or confirm anything.
-- When the last word arrives, any call still streaming is cut off (on its
-  own connection, so the main one stays warm), and a normal full-goal call
-  plans the rest from the current state, with the `expect` check as before.
-- The partial prompt puts the tree first. Cerebras then served 4,096 of
-  about 4,900 prompt tokens from cache on repeat calls while a YouTube goal
-  was spoken, and those calls took about 0.25s.
+- When the last word arrives, a call still streaming is cut off at its next
+  streamed line (on its own connection, so the main one stays warm), and a
+  normal full-goal call plans the rest from the current state, with the
+  `expect` check as before.
+- The partial prompt puts the tree first. In traced development runs
+  (usage is not kept in the result files) Cerebras served 4,096 to 5,120
+  of about 4,900 to 5,100 prompt tokens from cache on repeat calls while a
+  YouTube goal was spoken, and those calls took 0.2s to 0.45s
+  (`docs/exp13-trace.png`).
 - The clock starts when the last word is spoken, as Skydive's does. A result
-  that shows before then counts as 0.
+  that shows before then counts as 0. `first_action_s` and
+  `first_change_s` are negative when they happened before speech ended;
+  in these batches the first run of each task took its starting tree before
+  the sentence was timed with `say`, so its `first_change_s` is not
+  meaningful.
 
 All runs on the Mac mini used in experiments 11 and 12, same day, typed
 runs with the unchanged default path for reference. Skydive columns are
@@ -640,7 +647,10 @@ Read it as:
 
 - It works where a goal can be finished from its first words. "Open one of
   the videos" was done before the sentence ended in all three runs, ahead of
-  Skydive (0.13s) and of typed OpenDive (1.03s).
+  Skydive (0.13s) and of typed OpenDive (1.03s). In one of them the agent
+  never confirmed its `expect` and ran to `max_turns`, costing calls after
+  the result was already showing, as in experiment 12. The YouTube p50
+  covers the 9 passing runs, three of them these 0s.
 - Everywhere else it is slower than the typed path, and on Calculator
   slower than Skydive. Whatever is left after the last word costs the 0.3s
   recognizer allowance plus one full-goal call, and early presses often make
@@ -651,8 +661,9 @@ Read it as:
   "Pause (k)" or nothing, and later calls pressed it again. A step that is
   easy to undo is not safe to repeat. The typed path has the same weakness
   more mildly (one 11.6s run).
-- The cost is real: a streamed YouTube run makes about 9 calls of about
-  5,000 prompt tokens. Back-to-back runs hit Cerebras's limit of 150,000
+- The cost is real: a streamed YouTube run made 6 to 12 calls (`turns` in
+  the results) of about 5,000 prompt tokens each in traced runs, against 1
+  to 4 for typed. Back-to-back runs hit Cerebras's limit of 150,000
   tokens per minute, so these batches ran with `--gap 30` (YouTube) and
   `--gap 5` (Calculator) between runs.
 - An earlier prompt that allowed only steps certain under any ending did

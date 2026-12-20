@@ -92,13 +92,14 @@ class Watch:
 def contestant_odrun(task, odax, args):
     # Same stopwatch as the other contestants, running while the agent acts: the result
     # may show before the model stops, or load after it says done.
-    w, stop_at, out = Watch(odax, task["expect"]), [None], {}
     feed = None
     if args.partial:
         spoken = task.get("spoken", task["goal"])
         feeds = args.feeds  # timing a sentence takes one `say` per word, so once per task
         feed = feeds[spoken] = feeds.get(spoken) or odrun.GoalFeed(spoken, args.stt_lag)
         feed.t0 = None
+    w, stop_at, out = Watch(odax, task["expect"]), [None], {}
+    if feed:
         feed.start()
         t0 = feed.ends
     else:
