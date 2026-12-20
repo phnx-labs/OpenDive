@@ -136,7 +136,8 @@ mixed.
   sentence ended in 3 of 3 runs (Skydive 0.13s). Elsewhere it was slower:
   Calculator 18/18 at p50 1.33s against 0.58s typed and 0.64s for Skydive,
   YouTube 9/12 at p50 1.45s, with all three pause runs failing on the
-  toggle. It costs about 5 to 9 times the tokens of a typed run.
+  toggle. It makes several times as many model calls as a typed run
+  (6 to 12 against 1 to 4 on YouTube).
 
 Read these with the caveats:
 
