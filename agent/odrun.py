@@ -496,6 +496,9 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
                 status = "done"  # answered the question; nothing to run
                 break
             results = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if e.get("turn") == turn and "cmd" in e)
+            if fleet and any(e.get("turn") == turn and fleet_mod.COMMAND.match(e.get("cmd", "")) for e in log):
+                note += ("Tell the owner the outcome in one `say` line, then `done`. Do not repeat an action "
+                         "or add one the goal did not ask for.\n")
             updated = f"Updated tree:\n{now_tree}\n\n" if odax else ""
             messages += [{"role": "assistant", "content": "\n".join(reply)},
                          {"role": "user", "content": f"{note}Results of your commands:\n{results or '(none ran)'}\n\n"
