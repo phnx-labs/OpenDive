@@ -29,6 +29,10 @@ import Foundation
 //                        (web inputs ignore AXValue); `enter` presses Return after.
 //                        Keys go to the app's key window, so `--window` does not
 //                        scope them, and `ok` means focus took, not that keys landed.
+//   key SPEC             post one shortcut, e.g. `key cmd+t`, to this app only; it stays
+//                        in the background (same caveats as `type`)
+//   open "URL"           open URL with this app without activating it, e.g. a new
+//                        browser tab
 // TARGET is `#REF` or `ROLE "LABEL"` (exact label first, then substring, as find;
 // `ROLE ""` is the first unlabeled element of that role).
 //   settle MS            run the observer until no AX change for MS (max 1s), then flush
@@ -100,6 +104,56 @@ func typeKeys(pid: pid_t, text: String, enter: Bool) {
     if enter { for down in [true, false] { post(CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down)) } }
 }
 
+/// US-layout virtual key codes for `key`.
+let keyCodes: [String: CGKeyCode] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+    "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+    "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
+    "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46,
+    ".": 47, "tab": 48, "space": 49, "`": 50, "delete": 51, "escape": 53, "esc": 53, "left": 123, "right": 124,
+    "down": 125, "up": 126,
+]
+let modifierFlags: [String: CGEventFlags] = [
+    "cmd": .maskCommand, "command": .maskCommand, "shift": .maskShift, "option": .maskAlternate,
+    "opt": .maskAlternate, "alt": .maskAlternate, "ctrl": .maskControl, "control": .maskControl,
+]
+
+/// Posts one shortcut such as `cmd+t` to one process; the app stays where it is.
+/// Returns nil when the spec has an unknown key or modifier.
+func pressShortcut(pid: pid_t, spec: String) -> String? {
+    let parts = spec.lowercased().split(separator: "+").map(String.init)
+    guard let key = parts.last, let code = keyCodes[key] else { return nil }
+    var flags = CGEventFlags()
+    for m in parts.dropLast() {
+        guard let f = modifierFlags[m] else { return nil }
+        flags.insert(f)
+    }
+    _ = NSApplication.shared
+    let src = CGEventSource(stateID: .combinedSessionState)
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+        e?.flags = flags
+        e?.postToPid(pid)
+        usleep(4_000)
+    }
+    return spec
+}
+
+/// Opens a URL with the app this daemon serves, without bringing it to the front.
+func openURL(pid: pid_t, _ raw: String) -> String? {
+    guard let url = URL(string: raw), url.scheme != nil,
+          let app = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return nil }
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = false
+    let done = DispatchSemaphore(value: 0)
+    var failure: Error?
+    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg) { _, err in failure = err; done.signal() }
+    // The completion arrives on another queue; keep the run loop turning while we wait.
+    let deadline = Date().addingTimeInterval(5)
+    while done.wait(timeout: .now()) == .timedOut && Date() < deadline { CFRunLoopRunInMode(.defaultMode, 0.01, true) }
+    return failure == nil ? raw : nil
+}
+
 func handle(_ tree: AXTree, _ text: String) -> String {
     text.split(separator: "\n").map { handleLine(tree, String($0)) }.joined()
 }
@@ -152,6 +206,18 @@ func handleLine(_ tree: AXTree, _ line: String) -> String {
         // Finder answers AXOpen with cannotComplete and then opens anyway.
         let sent = err == .success || (via == "AXOpen" && err == .cannotComplete)
         body = [sent ? "\(tok[0]) ok \(via) \(acted.line)" : "err \(tok[0]) \(n.id) \(via) AXError \(err.rawValue)"]
+    case "key":
+        guard acting else { return "err actions are off, serve with --act\n" }
+        guard tok.count == 2, let spec = pressShortcut(pid: tree.pid, spec: tok[1]) else {
+            return "err usage: key [cmd+][shift+][option+][ctrl+]KEY, e.g. key cmd+t\n"
+        }
+        body = ["key ok \(spec)"]
+    case "open":
+        guard acting else { return "err actions are off, serve with --act\n" }
+        guard tok.count == 2, let url = openURL(pid: tree.pid, tok[1]) else {
+            return "err usage: open \"URL\" (scheme required), and the app must accept it\n"
+        }
+        body = ["open ok \(url)"]
     case "find":
         guard tok.count >= 2 else { return "err usage: find [role] \"text\"\n" }
         let role = tok.count >= 3 ? tok[1] : nil

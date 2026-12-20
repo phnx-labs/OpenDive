@@ -47,6 +47,8 @@ Reply with command lines only, one per line, no prose, no code fences:
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return; drop
                             `enter` to type without submitting
+  key SHORTCUT              press a keyboard shortcut in the app, e.g. key cmd+t, key escape
+  open "URL"                open a web address in the app; a browser puts it in a new tab by itself
   expect "TEXT"             text that must appear in the tree once the goal is met
   check                     stop and show me the updated tree before continuing
   done                      the goal is complete
@@ -123,6 +125,8 @@ APP_COMMANDS = """  press ROLE "LABEL"        press the element with that role a
   set ROLE "LABEL" "TEXT"   replace the value of a native text field
   type ROLE "LABEL" "TEXT" enter
                             type into a web page field and press Return
+  key SHORTCUT              press a keyboard shortcut in {app}, e.g. key cmd+t
+  open "URL"                open a web address in {app}; a browser puts it in a new tab by itself
   expect "TEXT"             text that must appear in {app}'s tree once the goal is met
 """
 
@@ -279,7 +283,8 @@ def stream_lines(messages, model, effort, max_tokens, endpoint=MODEL, stop=None)
         yield "line", buf
 
 
-CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za-z]+\s+"[^"]*")\s+"[^"]*"(\s+enter)?)$')
+CMD = re.compile(r'^(press\s+(#\d+|[A-Za-z]+\s+"[^"]*")|(set|type)\s+(#\d+|[A-Za-z]+\s+"[^"]*")\s+"[^"]*"(\s+enter)?'
+                 r'|key\s+[a-z0-9+\-=\[\];\',./`\\]+|open\s+"https?://[^"\s]+")$')
 SPACED_ROLE = re.compile(r'^(press|set|type)\s+([A-Za-z]+(?: [A-Za-z]+)+)\s+"')  # `text field "x"` means textField
 EXPECT = re.compile(r'^expect\s+"(.*)"$')
 
