@@ -170,7 +170,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         for label in [line, history] {
             label.isSelectable = false
             label.textColor = .labelColor
-            label.lineBreakMode = .byTruncatingTail
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true
         }
         line.font = .systemFont(ofSize: 13, weight: .medium)
         line.maximumNumberOfLines = 3
@@ -181,6 +182,9 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
         field.delegate = self
         button.isBordered = false
         button.imagePosition = .imageOnly
