@@ -119,7 +119,8 @@ If neither answers the question, say so plainly in one `say` line, naming the cl
 Plan everything in this one reply when you can; end with `done`, or `check` if you
 need a result first.
 
-Agents now (ref, state, machine, title, what it last said):
+Agents now (ref, state, machine, title, what it last said). Blocked: stopped until the owner answers
+or approves. Running: working now. Idle: finished, waiting for a new task. Ended: no longer running.
 {agents}
 
 Past and current work matching the goal's words (last 14 days):
