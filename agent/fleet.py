@@ -88,6 +88,17 @@ TOOLS = [
 ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respond to|answer|write to|"
                        r"send\s+(\S+\s+){1,4}(a\s+)?(note|message|reply)|say (yes|no) to|"
                        r"let\s+(?!(me|us)\b)(\S+\s+){1,4}know|go ahead|approve|proceed)\b", re.I)
+# "Get them going": continue the agents idle at their prompt. Blocked ones are never approved this way.
+ASKS_RESUME = re.compile(r"\b(get (them|it|those|these|all|everything|the \w+( \w+)?) (going|moving|started|unstuck)|"
+                         r"continue|resume|unblock|unstick|nudge|keep (them |it )?going|carry on|kick (them|it) off)\b",
+                         re.I)
+RESUME_TEXT = "Continue where you left off."
+AGENT_WORDS = re.compile(r"\b(them|those|these|they|agents?|sessions?|idle|all|everyone|every one)\b", re.I)
+
+
+def asks_resume(goal):
+    """Continue the idle agents: a resume word about agents ("continue the video" is not)."""
+    return bool(ASKS_RESUME.search(goal or "") and AGENT_WORDS.search(goal or ""))
 ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |this )?off|new agent|"
                            r"(have|get) (a|an|another)( new)? agent|set up an agent|(run|start) (a )?(new )?session|"
                            r"run (this|it) on)\b", re.I)
@@ -96,6 +107,8 @@ ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |
 def tools_for(goal):
     """The agent-action tools this goal asks for, or None."""
     names = {n for n, rx in (("tell", ASKS_TELL), ("dispatch", ASKS_DISPATCH)) if rx.search(goal or "")}
+    if asks_resume(goal):
+        names.add("tell")
     return [t for t in TOOLS if t["function"]["name"] in names] or None
 
 
@@ -182,8 +195,18 @@ class Fleet:
     def named(self, ref):
         """Whether the goal names this agent: a goal keyword in its title. A last line that merely
         mentions the topic (a manager summarizing another agent) does not count."""
-        title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (self.refs[ref].get("title") or "").lower()))
+        r = self.refs[ref]
+        if asks_resume(self.goal) and r.get("state") == "idle":
+            return True  # "get them going" names every idle agent; a blocked one must be named
+        title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (r.get("title") or "").lower()))
         return bool(title & (set(keywords(self.goal).split()) - GENERIC))
+
+    def untag(self, text):
+        """Spoken text with list refs (A4) replaced by the agent's title."""
+        def title(m):
+            r = self.refs.get(m[0])
+            return " ".join((r.get("title") or "untitled").split()[:6]) if r else m[0]
+        return re.sub(r"\bA\d+\b", title, text)
 
     def related(self, goal, limit=6):
         """Prompt lines for the last 14 days of sessions matching the goal's keywords, one per title.
@@ -214,7 +237,7 @@ class Fleet:
 
     def _run(self, line):
         if m := re.match(r'^tell\s+(A\d+)\s+"([^"]+)"$', line):
-            if not ASKS_TELL.search(self.goal):  # a text line must pass the same gate as the tool
+            if not (ASKS_TELL.search(self.goal) or asks_resume(self.goal)):  # a text line must pass the same gate as the tool
                 return "err not sent: the owner did not ask to message an agent"
             r = self.refs.get(m[1])
             if not r:
