@@ -197,7 +197,7 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     /// Shows `lines`, newest last. `linger` hides the overlay that many seconds later unless it is open.
     func show(_ lines: [String], linger: Double? = nil) {
         hideWork?.cancel()
-        line.stringValue = lines.last ?? ""
+        line.stringValue = lines.suffix(2).joined(separator: "\n")  // the request and its step, or the answer and its time
         history.stringValue = lines.suffix(6).joined(separator: "\n")
         relayout()
         panel.orderFrontRegardless()
