@@ -19,6 +19,7 @@ import re
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 NOISE = ("Generate a concise", "Guardian review")
@@ -83,9 +84,10 @@ TOOLS = [
 # The owner's own words must ask for an agent action before the model may take one: a vague or
 # one-word goal ("Yes", "review the report") with the tools on offer made Inkling message or start
 # agents nobody asked for. Only the goal is read, never earlier conversation.
-ASKS_TELL = re.compile(r"\b(tell|ask|message|ping|reply to|respond to|answer|write to|send\s+(\S+\s+){1,4}"
-                       r"(a\s+)?(note|message|reply)|say (yes|no) to|let\s+(\S+\s+){1,4}know|go ahead|approve|"
-                       r"proceed)\b", re.I)
+# "Tell me" and "let me know" ask OpenDive for an answer, not to message anyone.
+ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respond to|answer|write to|"
+                       r"send\s+(\S+\s+){1,4}(a\s+)?(note|message|reply)|say (yes|no) to|"
+                       r"let\s+(?!(me|us)\b)(\S+\s+){1,4}know|go ahead|approve|proceed)\b", re.I)
 ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |this )?off|new agent|"
                            r"(have|get) (a|an|another)( new)? agent|set up an agent|(run|start) (a )?(new )?session|"
                            r"run (this|it) on)\b", re.I)
@@ -134,32 +136,46 @@ def rows_text(rows, limit):
                      f'{" ".join((r.get("lastAgentLine") or "").split())[:160]}' for r in rows[:limit])
 
 
+# The index's states, as the model reads them; blocked first, since those need the owner.
+STATES = {"input_required": "blocked, waiting on you", "running": "running", "idle": "idle at its prompt"}
+RECENT_S = 24 * 3600  # an ended session whose last line asks for the owner counts this long
+
+
+def age_s(row):
+    try:
+        return time.time() - datetime.fromisoformat(str(row.get("lastActivity")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return float("inf")
+
+
 class Fleet:
-    def __init__(self, since="6h", limit=20, goal=""):
+    def __init__(self, since="7d", limit=20, goal=""):
         self.since, self.limit, self.refs, self.goal = since, limit, {}, goal
         self.done = {}  # tell and dispatch lines run for the current goal, with their results
         self.lock = threading.Lock()
 
     def snapshot(self):
-        """Prompt lines for the sessions worth the owner's attention, newest first: live ones
-        (running, or idle at their prompt) and any that need the owner, one per title.
-        Remembers each ref's session for `tell`."""
+        """Prompt lines for the sessions worth the owner's attention, one per title: blocked ones,
+        then running, then ended in the last day asking for the owner, then idle; newest first
+        within each. Remembers each ref's session for `tell`."""
         rows, seen = [], set()
-        for r in sessions("--limit", "80", "--since", self.since):
+        for r in sessions("--limit", "400", "--since", self.since):
             last = " ".join((r.get("lastAgentLine") or "").split())
-            if r.get("state") not in ("running", "idle") and not NEEDS_YOU.search(last):
+            if r.get("state") not in STATES and not (NEEDS_YOU.search(last) and age_s(r) < RECENT_S):
                 continue
             if r.get("title") in seen:
                 continue
             seen.add(r.get("title"))
             rows.append(r)
+        order = ["input_required", "running", None, "idle"]
+        rows.sort(key=lambda r: order.index(r.get("state") if r.get("state") in STATES else None))
         self.refs, lines = {}, []
         for i, r in enumerate(rows[:self.limit], 1):
             ref = f"A{i}"
             self.refs[ref] = r
             last = " ".join((r.get("lastAgentLine") or "").split())[:160]
             flag = " NEEDS YOU" if NEEDS_YOU.search(last) else ""
-            lines.append(f'{ref} {r.get("state") or "?"}{flag} on {r.get("machine") or "?"}: "{r.get("title") or "untitled"}" '
+            lines.append(f'{ref} {STATES.get(r.get("state"), "ended")}{flag} on {r.get("machine") or "?"}: "{r.get("title") or "untitled"}" '
                          f'last said: {last}')
         return "\n".join(lines) or "(no agent sessions in the last " + self.since + ")"
 
@@ -198,6 +214,8 @@ class Fleet:
 
     def _run(self, line):
         if m := re.match(r'^tell\s+(A\d+)\s+"([^"]+)"$', line):
+            if not ASKS_TELL.search(self.goal):  # a text line must pass the same gate as the tool
+                return "err not sent: the owner did not ask to message an agent"
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
@@ -217,6 +235,8 @@ class Fleet:
                 return f'sent: left in the mailbox of "{r.get("title")}" on {dev}, read at its next step'
             return "err not sent: " + (typed.stderr or mailed.stderr or mailed.stdout)[-160:].strip()
         if m := re.match(r'^dispatch\s+([a-z0-9][a-z0-9.-]*)\s+"([^"]+)"$', line):
+            if not ASKS_DISPATCH.search(self.goal):
+                return "err not started: the owner did not ask to start an agent"
             if len(m[2].split()) < 4 or PLACEHOLDER.match(m[2].strip()):
                 return "err not started: the task must say what to do, in the owner's words"
             if m[1] not in workers():

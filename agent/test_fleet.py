@@ -80,6 +80,18 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.offered("Let the logo agent know it looks great"), ["tell"])
         self.assertEqual(self.offered("Have a new agent on a worker write a haiku"), ["dispatch"])
 
+    def test_asking_to_be_told_is_not_asking_to_message(self):
+        for goal in ("Where can you tell me the agents that are like blocked", "Tell me which agents are running",
+                     "let me know when the build is done", "tell us what changed"):
+            self.assertEqual(self.offered(goal), [], goal)
+        self.assertEqual(self.offered("Tell them to push"), ["tell"])
+
+    def test_a_text_line_passes_the_same_gate(self):
+        f = fleet.Fleet(goal="Which agents are blocked?")
+        f.refs = {"A1": {"id": "0" * 8, "title": "Remote Claude Code control"}}
+        self.assertIn("did not ask to message", f._run('tell A1 "no message needed"'))
+        self.assertIn("did not ask to start", f._run('dispatch w1 "write a haiku about the sea"'))
+
     def test_throwaway_messages_and_tasks_are_refused(self):
         f = fleet.Fleet(goal="Tell the Instagram agent to go ahead")
         f.refs = {"A1": {"id": "0" * 8, "title": "Instagram automation"}}
