@@ -36,13 +36,16 @@ open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
 Hold Command+Shift+Space, say what you want, and let go. Or tap it once to
 listen all the time: every pause after you speak is a request, until you tap
 it again or press Escape twice. The app in front
-is the one OpenDive acts on. A pill at the top of the screen shows what it
-heard, each command as it runs, and the time from letting go to done.
-Ask a question about what is on screen and the answer appears in the pill.
-Escape twice stops a running request; the menu also takes a typed request.
+is the one OpenDive acts on. An orb at the top right of the screen shows what
+it heard, each command as it runs, and the time from letting go to done; it
+pulses while it listens or works. Ask a question about what is on screen and
+the answer appears next to the orb. Its stop button, or Escape twice, stops a
+running request. Click the orb to type a request instead: the app in front
+stays in front and is the one the request acts on. Return sends it, Escape
+closes the field.
 
 - Speech becomes text with Apple's recognizer, on device when the Mac
-  supports it (the pill says when it falls back to Apple's servers). The
+  supports it (the overlay says when it falls back to Apple's servers). The
   whole goal is sent once you let go; experiment 13 found that faster than
   acting on partial speech for everything but opening a result.
 - The app keeps one `odrun.py --serve` process and one odax per running app warm,
