@@ -571,6 +571,7 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
             if m := SPACED_ROLE.match(line):
                 line = f'{m[1]} {m[2].replace(" ", "")} "' + line[m.end():]
             if fleet and (m := SAY.match(line)):
+                m = [line, fleet.untag(m[1])]
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "said": m[1]})
                 if SERVING:
@@ -693,7 +694,10 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
         tool_rule = (f"To {'message an agent' if 'tell' in offered else ''}"
                      f"{' or ' if 'tell' in offered and 'dispatch' in offered else ''}"
                      f"{'start a new agent' if 'dispatch' in offered else ''}, call the {offered} tool; "
-                     "you see the outcome next turn.") if agent_tools else \
+                     "you see the outcome next turn." + (
+                         f" To get agents going, tell each agent listed as idle \"{fleet_mod.RESUME_TEXT}\"; never "
+                         "tell a blocked one, and `say` which blocked agents still need the owner's decision, by "
+                         "title." if fleet_mod.asks_resume(goal) else "")) if agent_tools else \
             ("This request does not ask to message or start an agent, so you cannot; if that seems to be "
              "what the owner wants, `say` a short question asking them to say so.")
         content = FLEET_PROMPT.format(tool_rule=tool_rule,

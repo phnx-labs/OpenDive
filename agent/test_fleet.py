@@ -86,6 +86,16 @@ class Gate(unittest.TestCase):
             self.assertEqual(self.offered(goal), [], goal)
         self.assertEqual(self.offered("Tell them to push"), ["tell"])
 
+    def test_get_them_going_continues_idle_agents_only(self):
+        self.assertEqual(self.offered("Can you get them going"), ["tell"])
+        self.assertEqual(self.offered("continue the video"), [])
+        f = fleet.Fleet(goal="Can you get them going")
+        f.refs = {"A1": {"id": "1" * 8, "title": "Daily video pipeline", "state": "idle"},
+                  "A2": {"id": "2" * 8, "title": "Real-time agent manager", "state": "input_required"}}
+        self.assertTrue(f.named("A1"))
+        self.assertFalse(f.named("A2"))
+        self.assertEqual(f.untag("A2 needs you; A9 is gone"), "Real-time agent manager needs you; A9 is gone")
+
     def test_a_text_line_passes_the_same_gate(self):
         f = fleet.Fleet(goal="Which agents are blocked?")
         f.refs = {"A1": {"id": "0" * 8, "title": "Remote Claude Code control"}}
