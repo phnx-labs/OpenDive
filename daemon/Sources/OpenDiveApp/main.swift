@@ -75,6 +75,17 @@ final class Highlight {
 /// Takes typing without making OpenDive the active app, so the app in front stays in front.
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// An accessory app has no Edit menu, so the field's Command shortcuts are routed here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let key = event.charactersIgnoringModifiers else { return super.performKeyEquivalent(with: event) }
+        let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)),
+                                           "v": #selector(NSText.paste(_:)), "a": #selector(NSText.selectAll(_:)),
+                                           "z": Selector(("undo:"))]
+        if let action = actions[key], NSApp.sendAction(action, to: nil, from: self) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 /// Clicks anywhere but a button or the text field open the overlay.
@@ -147,7 +158,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     /// Listening or working: the button stops it instead of closing the overlay.
     var busy: () -> Bool = { false }
     var onStop: () -> Void = {}
-    var onSubmit: (String) -> Void = { _ in }
+    /// False when the request cannot be taken now; the field then keeps the text.
+    var onSubmit: (String) -> Bool = { _ in true }
 
     override init() {
         super.init()
@@ -192,6 +204,12 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         button.target = self
         button.action = #selector(stopOrClose)
         for v in [orb, line, history, field, button] as [NSView] { click.addSubview(v) }
+        // Clicking into another app closes the field instead of leaving it up.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel,
+                                               queue: .main) { [weak self] _ in
+            guard let self, self.expanded else { return }
+            self.collapse(hide: true)
+        }
     }
 
     /// Shows `lines`, newest last. `linger` hides the overlay that many seconds later unless it is open.
@@ -242,8 +260,7 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.insertNewline(_:)) {
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            collapse(hide: text.isEmpty)
-            if !text.isEmpty { onSubmit(text) }
+            if text.isEmpty { collapse(hide: true) } else if onSubmit(text) { collapse(hide: false) }
             return true
         }
         if selector == #selector(NSResponder.cancelOperation(_:)) {
@@ -746,7 +763,7 @@ final class App: NSObject, NSApplicationDelegate {
             if let app, app.processIdentifier != getpid() { self?.lastOther = app }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy || self.listener.continuous else { return }
+            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy || self.listening || self.listener.continuous else { return }
             if Date().timeIntervalSince(self.lastEscape) < 0.6 {
                 self.stop()
                 self.lastEscape = .distantPast
@@ -757,15 +774,17 @@ final class App: NSObject, NSApplicationDelegate {
 
         overlay.busy = { [weak self] in
             guard let self else { return false }
-            return self.runner.busy || self.listening || self.listener.continuous
+            return self.runner.busy || self.listening  // always-on idle hides; tap the hotkey to stop it
         }
         overlay.onStop = { [weak self] in self?.stop() }
         overlay.onSubmit = { [weak self] text in
-            guard let self else { return }
+            guard let self else { return false }
+            if self.runner.busy { self.say("Still working on the last request; stop it first", linger: 3); return false }
             let front = NSWorkspace.shared.frontmostApplication
             self.target = front?.processIdentifier == getpid() ? self.lastOther : front
             self.released = Date()
             self.submit(text, spoken: false)
+            return true
         }
         listener.onGiveUp = { [weak self] why in
             log(why)
