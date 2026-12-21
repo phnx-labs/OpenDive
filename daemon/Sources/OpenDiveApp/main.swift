@@ -1,9 +1,10 @@
 // OpenDive menu-bar app: hold Command+Shift+Space, say what you want, let go.
 // Speech becomes text on this Mac (Apple's recognizer, on device when the Mac
 // supports it), the text goes to a warm `odrun.py --serve` process, and odax
-// presses the controls in the app that was in front. A pill at the top of the
-// screen shows what was heard, each command as it runs, and the time from
-// letting go of the keys to done. Escape twice stops the current request.
+// presses the controls in the app that was in front. An orb at the top right
+// shows what was heard, each command as it runs, and the time from letting go
+// of the keys to done; its button or Escape twice stops the request, and a click
+// opens a field to type one.
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
@@ -69,54 +70,237 @@ final class Highlight {
     }
 }
 
-// MARK: Pill
+// MARK: Overlay: an orb with what it is doing and a stop button; click it to type
 
-final class Pill {
-    private let panel: NSPanel
-    private let label = NSTextField(wrappingLabelWithString: "")
+/// Takes typing without making OpenDive the active app, so the app in front stays in front.
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    /// An accessory app has no Edit menu, so the field's Command shortcuts are routed here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let key = event.charactersIgnoringModifiers else { return super.performKeyEquivalent(with: event) }
+        let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)),
+                                           "v": #selector(NSText.paste(_:)), "a": #selector(NSText.selectAll(_:)),
+                                           "z": Selector(("undo:"))]
+        if let action = actions[key], NSApp.sendAction(action, to: nil, from: self) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// Clicks anywhere but a button or the text field open the overlay.
+final class ClickView: NSView {
+    var onClick: (() -> Void)?
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if hit is NSButton || hit is NSText || (hit as? NSTextField)?.isEditable == true { return hit }
+        return self
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
+final class Orb: NSView {
+    private let gradient = CAGradientLayer()
+    private let icon = NSImageView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        gradient.colors = [NSColor(srgbRed: 0.47, green: 0.80, blue: 1, alpha: 1).cgColor,
+                           NSColor(srgbRed: 0.11, green: 0.42, blue: 0.96, alpha: 1).cgColor]
+        gradient.startPoint = CGPoint(x: 0.2, y: 1)
+        gradient.endPoint = CGPoint(x: 0.8, y: 0)
+        layer?.addSublayer(gradient)
+        icon.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "OpenDive")
+        icon.symbolConfiguration = .init(pointSize: 14, weight: .semibold)
+        icon.contentTintColor = .white
+        addSubview(icon)
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        gradient.frame = bounds
+        gradient.cornerRadius = bounds.width / 2
+        icon.frame = bounds
+    }
+
+    /// Breathes while it listens or works.
+    func setActive(_ on: Bool) {
+        if !on { gradient.removeAnimation(forKey: "pulse"); return }
+        guard gradient.animation(forKey: "pulse") == nil else { return }
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = 1
+        a.toValue = 0.5
+        a.duration = 0.7
+        a.autoreverses = true
+        a.repeatCount = .infinity
+        gradient.add(a, forKey: "pulse")
+    }
+}
+
+/// Top right, like Siri. Collapsed: the orb, the latest line and a stop button. Clicked: the
+/// recent lines and a field to type a request. It never activates OpenDive, so the app in
+/// front keeps its focus and is the one a typed request acts on.
+final class Overlay: NSObject, NSTextFieldDelegate {
+    private let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 46),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private let bg = NSVisualEffectView()
+    private let click = ClickView()
+    private let orb = Orb(frame: .zero)
+    private let line = NSTextField(wrappingLabelWithString: "")
+    private let history = NSTextField(wrappingLabelWithString: "")
+    private let field = NSTextField()
+    private let button = NSButton()
     private var hideWork: DispatchWorkItem?
+    private(set) var expanded = false
+    /// Listening or working: the button stops it instead of closing the overlay.
+    var busy: () -> Bool = { false }
+    var onStop: () -> Void = {}
+    /// False when the request cannot be taken now; the field then keeps the text.
+    var onSubmit: (String) -> Bool = { _ in true }
 
-    init() {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 60),
-                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    override init() {
+        super.init()
         panel.level = .statusBar
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
-        let bg = NSVisualEffectView()
         bg.material = .hudWindow
         bg.state = .active
         bg.wantsLayer = true
-        bg.layer?.cornerRadius = 14
-        label.font = .systemFont(ofSize: 13)
-        label.textColor = .labelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        bg.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -16),
-            label.topAnchor.constraint(equalTo: bg.topAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -10),
-        ])
+        bg.layer?.masksToBounds = true
         panel.contentView = bg
+        click.frame = bg.bounds
+        click.autoresizingMask = [.width, .height]
+        click.onClick = { [weak self] in self?.expand() }
+        bg.addSubview(click)
+        for label in [line, history] {
+            label.isSelectable = false
+            label.textColor = .labelColor
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true
+        }
+        line.font = .systemFont(ofSize: 13, weight: .medium)
+        line.maximumNumberOfLines = 3
+        history.font = .systemFont(ofSize: 13)
+        history.textColor = .secondaryLabelColor
+        field.font = .systemFont(ofSize: 15)
+        field.placeholderString = "Talk or type"
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.delegate = self
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .labelColor
+        button.target = self
+        button.action = #selector(stopOrClose)
+        for v in [orb, line, history, field, button] as [NSView] { click.addSubview(v) }
+        // Clicking into another app closes the field instead of leaving it up.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel,
+                                               queue: .main) { [weak self] _ in
+            guard let self, self.expanded else { return }
+            self.collapse(hide: true)
+        }
     }
 
-    /// Shows `lines`, newest last. `linger` hides the pill that many seconds later.
+    /// Shows `lines`, newest last. `linger` hides the overlay that many seconds later unless it is open.
     func show(_ lines: [String], linger: Double? = nil) {
         hideWork?.cancel()
-        label.stringValue = lines.suffix(6).joined(separator: "\n")
-        let size = label.sizeThatFits(NSSize(width: 488, height: 400))
-        let screen = NSScreen.main?.visibleFrame ?? .zero
-        let frame = NSRect(x: screen.midX - 260, y: screen.maxY - size.height - 32, width: 520, height: size.height + 20)
-        panel.setFrame(frame, display: true)
+        line.stringValue = lines.suffix(2).joined(separator: "\n")  // the request and its step, or the answer and its time
+        history.stringValue = lines.suffix(6).joined(separator: "\n")
+        relayout()
         panel.orderFrontRegardless()
-        if let linger {
-            let work = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
-            hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: work)
+        guard let linger, !expanded else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.expanded, !self.busy() else { return }
+            self.panel.orderOut(nil)
         }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: work)
+    }
+
+    /// Opens the field. The panel takes the keyboard; the app in front stays active.
+    func expand() {
+        hideWork?.cancel()
+        expanded = true
+        relayout()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(field)
+    }
+
+    /// Back to one line, giving the keyboard back to the app in front.
+    func collapse(hide: Bool) {
+        expanded = false
+        field.stringValue = ""
+        panel.orderOut(nil)  // ordering out is what drops key status
+        if hide && !busy() { return }
+        relayout()
+        panel.orderFrontRegardless()
+    }
+
+    /// The orb and button follow the busy state; call when it changes.
+    func refresh() {
+        guard panel.isVisible else { return }
+        relayout()
+    }
+
+    @objc private func stopOrClose() {
+        if busy() { onStop() } else { collapse(hide: true) }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { collapse(hide: true) } else if onSubmit(text) { collapse(hide: false) }
+            return true
+        }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            collapse(hide: true)
+            return true
+        }
+        return false
+    }
+
+    private func relayout() {
+        let width: CGFloat = 420, row: CGFloat = 46, pad: CGFloat = 8, orbSize: CGFloat = 30, buttonSize: CGFloat = 26
+        let textX = pad + orbSize + 10, textW = width - textX - buttonSize - pad - 10
+        let working = busy()
+        orb.setActive(working)
+        button.image = NSImage(systemSymbolName: working ? "stop.circle.fill" : "xmark.circle.fill",
+                               accessibilityDescription: working ? "Stop" : "Close")
+        button.symbolConfiguration = .init(pointSize: 22, weight: .regular)
+        button.toolTip = working ? "Stop (or press Escape twice)" : "Close"
+        line.isHidden = expanded
+        field.isHidden = !expanded
+        history.isHidden = !expanded || history.stringValue.isEmpty
+        var height = row, rowY: CGFloat = 0
+        if expanded {
+            history.preferredMaxLayoutWidth = width - 28
+            let h = history.isHidden ? 0 : min(history.sizeThatFits(NSSize(width: width - 28, height: 400)).height, 240)
+            if h > 0 { height = row + h + 12; history.frame = NSRect(x: 14, y: row, width: width - 28, height: h) }
+            field.frame = NSRect(x: textX, y: (row - 22) / 2, width: textW, height: 22)
+        } else {
+            line.preferredMaxLayoutWidth = textW
+            let h = line.sizeThatFits(NSSize(width: textW, height: 200)).height
+            height = max(row, h + 22)
+            rowY = (height - row) / 2
+            line.frame = NSRect(x: textX, y: (height - h) / 2, width: textW, height: h)
+        }
+        orb.frame = NSRect(x: pad, y: rowY + (row - orbSize) / 2, width: orbSize, height: orbSize)
+        button.frame = NSRect(x: width - pad - buttonSize - 2, y: rowY + (row - buttonSize) / 2, width: buttonSize, height: buttonSize)
+        bg.layer?.cornerRadius = 23
+        let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        panel.setFrame(NSRect(x: screen.maxX - width - 12, y: screen.maxY - height - 10, width: width, height: height),
+                       display: true)
     }
 }
 
@@ -538,7 +722,7 @@ final class Runner {
 // MARK: App
 
 final class App: NSObject, NSApplicationDelegate {
-    let pill = Pill()
+    let overlay = Overlay()
     let listener = Listener()
     let runner = Runner()
     let highlight = Highlight()
@@ -560,7 +744,6 @@ final class App: NSObject, NSApplicationDelegate {
     var lastExchange: (goal: String, reply: String, at: Date)?
     var lastGoal = ""
     var lastEscape = Date.distantPast
-    var typeWindow: NSPanel?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -580,16 +763,29 @@ final class App: NSObject, NSApplicationDelegate {
             if let app, app.processIdentifier != getpid() { self?.lastOther = app }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy || self.listener.continuous else { return }
+            guard let self, e.keyCode == UInt16(kVK_Escape), self.runner.busy || self.listening || self.listener.continuous else { return }
             if Date().timeIntervalSince(self.lastEscape) < 0.6 {
-                if self.runner.busy { self.runner.stop(); self.say("Stopped", linger: 2) }
-                else { self.stopAlways() }
+                self.stop()
                 self.lastEscape = .distantPast
             } else {
                 self.lastEscape = Date()
             }
         }
 
+        overlay.busy = { [weak self] in
+            guard let self else { return false }
+            return self.runner.busy || self.listening  // always-on idle hides; tap the hotkey to stop it
+        }
+        overlay.onStop = { [weak self] in self?.stop() }
+        overlay.onSubmit = { [weak self] text in
+            guard let self else { return false }
+            if self.runner.busy { self.say("Still working on the last request; stop it first", linger: 3); return false }
+            let front = NSWorkspace.shared.frontmostApplication
+            self.target = front?.processIdentifier == getpid() ? self.lastOther : front
+            self.released = Date()
+            self.submit(text, spoken: false)
+            return true
+        }
         listener.onGiveUp = { [weak self] why in
             log(why)
             self?.stopAlways()
@@ -662,7 +858,7 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             lines.append(line)
         }
-        pill.show(lines, linger: linger)
+        overlay.show(lines, linger: linger)
     }
 
     func startListening() {
@@ -716,6 +912,7 @@ final class App: NSObject, NSApplicationDelegate {
         guard listening else { return }
         listening = false
         released = Date()
+        overlay.refresh()
         listener.stop { [weak self] text in self?.submit(text) }
     }
 
@@ -731,7 +928,12 @@ final class App: NSObject, NSApplicationDelegate {
         if let last = lastExchange, Date().timeIntervalSince(last.at) < 60 {
             context = "Just before, the user said \"\(last.goal)\" and you replied \"\(last.reply)\"."
         }
-        do { try runner.send(app: target, goal: goal, context: context) } catch { say("Could not run: \(error.localizedDescription)", linger: 6) }
+        do {
+            try runner.send(app: target, goal: goal, context: context)
+            overlay.show(lines)
+        } catch {
+            say("Could not run: \(error.localizedDescription)", linger: 6)
+        }
     }
 
     func finished(_ r: [String: Any]) {
@@ -755,31 +957,14 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func typeRequest() {
-        target = lastOther
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 44),
-                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "OpenDive: \(target?.localizedName ?? "no app")"
-        let field = NSTextField(frame: NSRect(x: 10, y: 10, width: 400, height: 24))
-        field.placeholderString = "What should it do?"
-        field.target = self
-        field.action = #selector(typed(_:))
-        panel.contentView?.addSubview(field)
-        panel.center()
-        typeWindow = panel
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(field)
+        overlay.expand()
     }
 
-    @objc func typed(_ field: NSTextField) {
-        let text = field.stringValue
-        typeWindow?.close()
-        typeWindow = nil
-        target?.activate()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.released = Date()
-            self?.submit(text, spoken: false)
-        }
+    /// The stop button and Escape twice: stop the request, or else stop listening.
+    func stop() {
+        if runner.busy { runner.stop(); say("Stopped", linger: 2) }
+        else if listener.continuous { stopAlways() }
+        else if listening { listening = false; listener.stopContinuous(); say("Stopped listening", linger: 2) }
     }
 }
 
