@@ -125,6 +125,7 @@ class AppTools(unittest.TestCase):
             self.assertEqual(odrun.app_tool_line(name, json.dumps(args)), line)
             self.assertRegex(line, odrun.CMD)
         self.assertIsNone(odrun.app_tool_line("press", json.dumps({"label": "x"})))
+        self.assertEqual(odrun.app_tool_line("say", json.dumps({"text": 'Which "tab"?'})), "say \"Which 'tab'?\"")
 
     def test_a_numbered_terminal_target_is_found(self):
         class Odax:

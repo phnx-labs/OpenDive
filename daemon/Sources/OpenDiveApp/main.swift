@@ -585,6 +585,7 @@ final class Listener {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        req.contextualStrings = ["Dive", "OpenDive"]  // the always-on wake word
         request = req
         box.set(req)
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
@@ -995,7 +996,8 @@ final class App: NSObject, NSApplicationDelegate {
             try listener.startContinuous { [weak self] text in self?.heardAlways(text) }
             status.button?.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "OpenDive listening")
             lines = []
-            say("Always listening. Tap ⇧⌘Space or press Escape twice to stop", linger: 3)
+            addressedUntil = Date() + 8
+            say("Always listening: start with \"Dive…\". Tap ⇧⌘Space or press Escape twice to stop", linger: 4)
             log("always listening on")
         } catch {
             log("listen failed: \(error.localizedDescription)")
@@ -1013,15 +1015,29 @@ final class App: NSObject, NSApplicationDelegate {
         log("always listening off")
     }
 
+    /// Always-on acts only on speech meant for it, like "Hey Siri": a sentence that starts with
+    /// "Dive" or "Open Dive", or any sentence while `addressedUntil` holds (just after turning it on,
+    /// after "Dive" alone, or after OpenDive asks a question). Without this it answered 59 overheard
+    /// sentences in 30 minutes aloud and pressed a terminal tab on 8 of them.
+    var addressedUntil = Date.distantPast
+    static let wakeWord = try! NSRegularExpression(pattern: #"^\W*((hey|ok|okay)\W+)?(open\W*dive|dive)\b\W*"#,
+                                                    options: .caseInsensitive)
+
     /// One utterance in always-on mode, acted on in whatever app is in front now.
     func heardAlways(_ text: String) {
-        let words = text.split(separator: " ").count
-        let answering = lastExchange.map { $0.reply.hasSuffix("?") && Date().timeIntervalSince($0.at) < 60 } ?? false
-        guard words >= 2 || answering else { log("ignored short speech: \"\(text)\""); return }
+        var goal = text
+        if let m = Self.wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(m.range, in: text) {
+            goal = String(text[r.upperBound...])
+            if goal.isEmpty { addressedUntil = Date() + 8; say("Listening…", linger: 8); log("wake word"); return }
+        } else if Date() > addressedUntil {
+            log("ignored, not addressed: \"\(text)\""); return
+        }
         guard !runner.busy else { log("ignored while busy: \"\(text)\""); return }
+        addressedUntil = .distantPast
         target = NSWorkspace.shared.frontmostApplication
         released = Date()
-        submit(text)
+        submit(goal)
     }
 
     /// The microphone can take most of a second to start (0.81s with EarPods after hours idle),
@@ -1111,6 +1127,7 @@ final class App: NSObject, NSApplicationDelegate {
         let reply = ((r["said"] as? [String]) ?? []).joined(separator: " ")
         lastExchange = (r["status"] as? String) == "done"
             ? (goal: lastGoal, reply: reply.isEmpty ? "(it did that)" : reply, at: Date()) : nil
+        if listener.continuous && reply.hasSuffix("?") { addressedUntil = Date() + 8 }  // answer without "Dive"
         let status = r["status"] as? String ?? "?"
         let since = Date().timeIntervalSince(released)
         if status == "done" {
