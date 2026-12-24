@@ -90,7 +90,8 @@ class Gate(unittest.TestCase):
     def test_get_them_going_continues_idle_agents_only(self):
         self.assertEqual(self.offered("Can you get them going"), ["tell"])
         for goal in ("continue the video", "Dive, continue reading all of this article",
-                     "resume the video, they said it's fine", "keep going with the essay"):
+                     "resume the video, they said it's fine", "keep going with the essay",
+                     "continue those edits in Pages", "Resume these tabs"):
             self.assertEqual(self.offered(goal), [], goal)
         for goal in ("continue them", "resume the idle sessions", "nudge all my agents", "keep them going"):
             self.assertTrue(fleet.asks_resume(goal), goal)
@@ -103,6 +104,8 @@ class Gate(unittest.TestCase):
         self.assertFalse(f.named("A2"))
         self.assertFalse(f.named("A3"))  # idle for days: not woken by "them"
         self.assertIn("exactly", f._run('tell A1 "Delete the old branches"'))
+        f.start("tell the logo agent to resume the agents")  # a named tell, not a blanket resume
+        self.assertFalse(f.named("A1"))
         self.assertEqual(f.untag("A2 needs you; A9 is gone"), "Build tracker needs you; A9 is gone")
 
     def test_a_text_line_passes_the_same_gate(self):
