@@ -153,7 +153,12 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     private let history = NSTextField(wrappingLabelWithString: "")
     private let field = NSTextField()
     private let button = NSButton()
+    private let confirmButton = NSButton(title: "Confirm", target: nil, action: nil)
     private var hideWork: DispatchWorkItem?
+    /// A step waits for the owner's click on Confirm.
+    private(set) var asking = false
+    /// true only for a real mouse click on Confirm; false when the request is stopped instead.
+    var onConfirm: (Bool) -> Void = { _ in }
     private(set) var expanded = false
     /// Listening or working: the button stops it instead of closing the overlay.
     var busy: () -> Bool = { false }
@@ -203,7 +208,12 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         button.contentTintColor = .labelColor
         button.target = self
         button.action = #selector(stopOrClose)
-        for v in [orb, line, history, field, button] as [NSView] { click.addSubview(v) }
+        confirmButton.bezelStyle = .rounded
+        confirmButton.keyEquivalent = ""
+        confirmButton.target = self
+        confirmButton.action = #selector(confirmClicked)
+        confirmButton.isHidden = true
+        for v in [orb, line, history, field, button, confirmButton] as [NSView] { click.addSubview(v) }
         // Clicking into another app closes the field instead of leaving it up.
         NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel,
                                                queue: .main) { [weak self] _ in
@@ -254,7 +264,42 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func stopOrClose() {
+        if asking { answer(false) }
         if busy() { onStop() } else { collapse(hide: true) }
+    }
+
+    /// Shows a Confirm button beside the latest line; `onConfirm` gets the answer.
+    func ask() {
+        hideWork?.cancel()
+        asking = true
+        relayout()
+        panel.orderFrontRegardless()
+    }
+
+    /// Hides the Confirm button, e.g. when odrun stopped waiting.
+    func endAsk() {
+        asking = false
+        refresh()
+    }
+
+    private func answer(_ yes: Bool) {
+        guard asking else { return }
+        asking = false
+        relayout()
+        onConfirm(yes)
+    }
+
+    /// Only a mouse click from the hardware confirms: a press through Accessibility (how odax and
+    /// other agents press buttons) or a click posted by a program is not one. A program with
+    /// Accessibility permission can still post hardware-level clicks; nothing in user space stops that.
+    @objc private func confirmClicked() {
+        guard let e = NSApp.currentEvent, e.type == .leftMouseUp || e.type == .leftMouseDown,
+              let source = e.cgEvent?.getIntegerValueField(.eventSourceStateID),
+              source == Int64(CGEventSourceStateID.hidSystemState.rawValue) else {
+            log("confirm ignored: not a mouse click from the hardware (\(NSApp.currentEvent.map { "\($0.type.rawValue)" } ?? "no event"))")
+            return
+        }
+        answer(true)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -272,7 +317,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
 
     private func relayout() {
         let width: CGFloat = 420, row: CGFloat = 46, pad: CGFloat = 8, orbSize: CGFloat = 30, buttonSize: CGFloat = 26
-        let textX = pad + orbSize + 10, textW = width - textX - buttonSize - pad - 10
+        let confirmW: CGFloat = asking ? 86 : 0
+        let textX = pad + orbSize + 10, textW = width - textX - buttonSize - pad - 10 - confirmW
         let working = busy()
         orb.setActive(working)
         button.image = NSImage(systemSymbolName: working ? "stop.circle.fill" : "xmark.circle.fill",
@@ -297,6 +343,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         }
         orb.frame = NSRect(x: pad, y: rowY + (row - orbSize) / 2, width: orbSize, height: orbSize)
         button.frame = NSRect(x: width - pad - buttonSize - 2, y: rowY + (row - buttonSize) / 2, width: buttonSize, height: buttonSize)
+        confirmButton.isHidden = !asking || expanded
+        confirmButton.frame = NSRect(x: button.frame.minX - confirmW - 4, y: rowY + (row - 28) / 2, width: confirmW, height: 28)
         bg.layer?.cornerRadius = 23
         let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
         panel.setFrame(NSRect(x: screen.maxX - width - 12, y: screen.maxY - height - 10, width: width, height: height),
@@ -443,6 +491,8 @@ final class Listener {
     /// Bumped on every new recognition; callbacks and timers from an older one are ignored.
     private var session = 0
     private var text = ""
+    /// When the transcript last changed; a pause before letting go means it is already complete.
+    private var changedAt = Date.distantPast
     private var finished: ((String) -> Void)?
     /// Always-on mode: each pause after speech delivers the utterance here.
     private var onUtterance: ((String) -> Void)?
@@ -515,6 +565,7 @@ final class Listener {
         session += 1
         let mine = session
         text = ""
+        changedAt = .distantPast
         finished = nil
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
@@ -528,7 +579,7 @@ final class Listener {
                     // After a pause the recognizer can finish with an empty transcript;
                     // keep what it already heard.
                     let heard = result.bestTranscription.formattedString
-                    if !heard.isEmpty { self.text = heard }
+                    if !heard.isEmpty && heard != self.text { self.text = heard; self.changedAt = Date() }
                     if self.finished == nil, !heard.isEmpty {
                         self.onPartial(self.text)
                         if self.continuous { self.armPause(mine) }
@@ -583,15 +634,22 @@ final class Listener {
     private var quickFailures = 0
     var onGiveUp: (String) -> Void = { _ in }
 
-    /// Stops the microphone and calls `done` with the final transcript, or with the
-    /// latest partial one if the recognizer has not finished within `wait` seconds.
-    func stop(wait: Double = 1.2, done: @escaping (String) -> Void) {
+    /// Stops the microphone and calls `done` with the transcript. When it has not changed for
+    /// `settled` seconds, the speaker paused before letting go and it goes at once; otherwise
+    /// the final transcript, or the latest partial one if the recognizer has not finished
+    /// within `wait` seconds.
+    func stop(wait: Double = 1.2, settled: Double = 0.26, done: @escaping (String) -> Void) {
         let mine = session
         engine.stop()
         if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
         request?.endAudio()
-        log("audio: \(level.summary)")
+        let quiet = Date().timeIntervalSince(changedAt)
+        log("audio: \(level.summary); transcript unchanged for \(String(format: "%.2f", min(quiet, 99)))s")
         finished = done
+        if !text.isEmpty && quiet >= settled {
+            finish(mine)
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.finish(mine) }
     }
 
@@ -618,6 +676,8 @@ final class Listener {
 final class Runner {
     var onAction: (_ cmd: String, _ result: String) -> Void = { _, _ in }
     var onResult: ([String: Any]) -> Void = { _ in }
+    /// odrun waits for the owner's click before a step that sends, buys or publishes.
+    var onConfirm: (String) -> Void = { _ in }
     var onExit: (String) -> Void = { _ in }
     private var proc: Process?
     private var stdin: FileHandle?
@@ -647,6 +707,7 @@ final class Runner {
         outPipe.fileHandleForReading.readabilityHandler = lines { [weak self, weak p] line in
             guard let self, let p, self.proc === p, let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            if let ask = obj["confirm"] as? String { self.onConfirm(ask); return }
             self.busy = false
             self.onResult(obj)
         }
@@ -692,6 +753,13 @@ final class Runner {
             stop()
             throw failure(errTail.isEmpty ? "odrun is not running" : errTail)
         }
+    }
+
+    /// Answers odrun's confirm request.
+    func confirm(_ yes: Bool) {
+        guard var data = try? JSONSerialization.data(withJSONObject: ["confirm": yes]) else { return }
+        data.append(0x0A)
+        try? stdin?.write(contentsOf: data)
     }
 
     /// SIGTERM: odrun closes its odax daemons and exits, cancelling the request
@@ -744,6 +812,7 @@ final class App: NSObject, NSApplicationDelegate {
     var lastExchange: (goal: String, reply: String, at: Date)?
     var lastGoal = ""
     var lastEscape = Date.distantPast
+    var confirmTimer: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -777,6 +846,21 @@ final class App: NSObject, NSApplicationDelegate {
             return self.runner.busy || self.listening  // always-on idle hides; tap the hotkey to stop it
         }
         overlay.onStop = { [weak self] in self?.stop() }
+        overlay.onConfirm = { [weak self] yes in
+            log("confirm: \(yes ? "clicked" : "declined")")
+            self?.confirmTimer?.cancel()
+            self?.runner.confirm(yes)
+        }
+        runner.onConfirm = { [weak self] ask in
+            guard let self else { return }
+            log("asks to confirm: \(ask)")
+            self.say("Confirm: \(ask)?")
+            self.overlay.ask()
+            // odrun stops waiting after 30s; the button goes with it.
+            let work = DispatchWorkItem { [weak self] in self?.overlay.endAsk() }
+            self.confirmTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+        }
         overlay.onSubmit = { [weak self] text in
             guard let self else { return false }
             if self.runner.busy { self.say("Still working on the last request; stop it first", linger: 3); return false }
@@ -807,6 +891,7 @@ final class App: NSObject, NSApplicationDelegate {
             if let frame = Self.frame(in: result) { self?.highlight.flash(frame) }
         }
         runner.onResult = { [weak self] r in
+            self?.overlay.endAsk()
             log("result: \(r["status"] ?? "?") total \(r["total_s"] ?? "?")s actions \(r["actions"] ?? "?")")
             self?.finished(r)
         }
@@ -913,7 +998,11 @@ final class App: NSObject, NSApplicationDelegate {
         listening = false
         released = Date()
         overlay.refresh()
-        listener.stop { [weak self] text in self?.submit(text) }
+        listener.stop { [weak self] text in
+            guard let self else { return }
+            log(String(format: "transcript ready %.0f ms after letting go", Date().timeIntervalSince(self.released) * 1000))
+            self.submit(text)
+        }
     }
 
     func submit(_ text: String, spoken: Bool = true) {
@@ -949,6 +1038,7 @@ final class App: NSObject, NSApplicationDelegate {
             let why: String
             switch status {
             case "max_turns": why = "Gave up after 4 tries"
+            case "fail you took over": why = "Stopped: you took over"
             case "fail the model wrote no command", "empty reply": why = "I can't do that from this screen yet"
             default: why = "Stopped: \(status)"
             }
@@ -962,6 +1052,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The stop button and Escape twice: stop the request, or else stop listening.
     func stop() {
+        overlay.endAsk()
         if runner.busy { runner.stop(); say("Stopped", linger: 2) }
         else if listener.continuous { stopAlways() }
         else if listening { listening = false; listener.stopContinuous(); say("Stopped listening", linger: 2) }

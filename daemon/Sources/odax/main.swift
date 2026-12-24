@@ -36,6 +36,10 @@ import Foundation
 // TARGET is `#REF` or `ROLE "LABEL"` (exact label first, then substring, as find;
 // `ROLE ""` is the first unlabeled element of that role).
 //   settle MS            run the observer until no AX change for MS (max 1s), then flush
+//   arm                  start a takeover watch: after it, any mouse or keyboard input from
+//                        the hardware makes every action fail with `err stopped`, until the
+//                        next `arm`. Replies with how long the hardware has been idle.
+// `set` and `type` refuse password fields (AXSecureTextField), so a model never types a secret.
 // Several commands may be sent at once, one per line; replies are concatenated.
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -164,6 +168,25 @@ func openURL(pid: pid_t, _ raw: String) -> String? {
     return completed && failure == nil ? raw : nil
 }
 
+/// Milliseconds since the last mouse or keyboard input from the hardware. Keys odax posts to a
+/// process do not count: they never pass through the HID system.
+func hardwareIdleMs() -> Double {
+    let kinds: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+    return kinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()! * 1000
+}
+
+/// When the takeover watch started (`arm`); nil before the first one.
+var armedAt: UInt64?
+
+/// Whether the person used the mouse or keyboard since `arm`.
+func takenOver() -> Bool {
+    guard let armedAt else { return false }
+    return hardwareIdleMs() < Double(nowNs() - armedAt) / 1e6
+}
+
+func secure(_ n: Node) -> Bool { n.role == "AXSecureTextField" || n.subrole == "AXSecureTextField" }
+
 func handle(_ tree: AXTree, _ text: String) -> String {
     text.split(separator: "\n").map { handleLine(tree, String($0)) }.joined()
 }
@@ -188,8 +211,12 @@ func handleLine(_ tree: AXTree, _ line: String) -> String {
         guard let (n, _) = target(tree, tok) else { return "err no such element\n" }
         tree.refreshAttrs(n.id)
         body = [n.line]
+    case "arm":
+        armedAt = nowNs()
+        body = ["armed idle=\(fmtMs(hardwareIdleMs() * 1000))"]
     case "press", "set", "type", "settle":
         guard acting else { return "err actions are off, serve with --act\n" }
+        if tok[0] != "settle" && takenOver() { return "err stopped: the owner used the mouse or keyboard\n" }
         if tok[0] == "settle" {
             let quiet = UInt64(max(0, min(Int(tok.count > 1 ? tok[1] : "") ?? 30, 1000))) * 1_000_000
             let start = nowNs()
@@ -201,6 +228,7 @@ func handleLine(_ tree: AXTree, _ line: String) -> String {
             break
         }
         guard let (n, rest) = target(tree, tok) else { return "err no such element\n" }
+        if tok[0] != "press" && secure(n) { return "err OpenDive does not type into password fields\n" }
         var err: AXError, via = "AXValue", acted = n
         if tok[0] == "press" {
             (err, acted, via) = tree.activate(n)
@@ -218,12 +246,14 @@ func handleLine(_ tree: AXTree, _ line: String) -> String {
         body = [sent ? "\(tok[0]) ok \(via) \(acted.line)" : "err \(tok[0]) \(n.id) \(via) AXError \(err.rawValue)"]
     case "key":
         guard acting else { return "err actions are off, serve with --act\n" }
+        if takenOver() { return "err stopped: the owner used the mouse or keyboard\n" }
         guard tok.count == 2, let spec = pressShortcut(pid: tree.pid, spec: tok[1]) else {
             return "err usage: key [cmd+][shift+][option+][ctrl+]KEY, e.g. key cmd+t\n"
         }
         body = ["key ok \(spec)"]
     case "open":
         guard acting else { return "err actions are off, serve with --act\n" }
+        if takenOver() { return "err stopped: the owner used the mouse or keyboard\n" }
         guard tok.count == 2, let url = openURL(pid: tree.pid, tok[1]) else {
             return "err usage: open \"URL\" (scheme required), and the app must accept it\n"
         }

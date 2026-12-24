@@ -50,8 +50,11 @@ Checks that need no model, no live sessions and no permissions (tool calls,
 once-per-goal, agent naming, blocked shortcuts):
 
 ```bash
-python3 -m unittest agent/test_fleet.py
+python3 -m unittest agent/test_fleet.py agent/test_guards.py
 ```
+
+`agent/test_guards.py` covers the confirm gate and the MCP server's
+protocol.
 
 ## Where to start
 

@@ -440,12 +440,60 @@ TERMINAL = re.compile(r"\b(terminal|console|shell|zsh|bash)\b", re.I)
 
 DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+delete", "cmd+opt+q", "cmd+opt+w",
                                     "ctrl+cmd+q", "cmd+opt+escape")}
+# Steps that send, buy, publish or approve something for the owner run only after the owner
+# clicks Confirm in the menu-bar app with their own mouse (see `confirm`). A voice, the model or
+# another agent cannot give that click. A `type ... enter` counts when its field writes a message.
+COMMITS = re.compile(r"\b(send|submit|buy|purchase|pay|place order|order now|check ?out|confirm|transfer|publish|"
+                     r"post|tweet|approve|merge|deploy|subscribe|donate|book now)\b", re.I)
+MESSAGE_FIELD = re.compile(r"\b(message|reply|comment|chat|compose|tweet|post|email)\b", re.I)
+CONFIRM_WAIT_S = 30
+TAKEN_OVER = "fail you took over"
+
+
+def commits(odax, line):
+    """Whether a command sends, buys, publishes or approves something."""
+    if line.startswith("press "):
+        return bool(COMMITS.search(target_label(odax, line)))
+    return line.startswith("type ") and line.endswith(" enter") and bool(MESSAGE_FIELD.search(target_label(odax, line)))
+
+
+def confirm(app, line):
+    """Asks the menu-bar app for the owner's click: one JSON line {"confirm": text} on stdout, one
+    line {"confirm": true or false} back on stdin. Only the app can answer, so outside it (a
+    terminal run, a benchmark, an MCP client) the answer is no. No answer within CONFIRM_WAIT_S is no."""
+    if not SERVING:
+        return False
+    import select
+    print(json.dumps({"confirm": f"{line} in {app}"}), flush=True)
+    if not select.select([sys.stdin], [], [], CONFIRM_WAIT_S)[0]:
+        return False
+    try:
+        return json.loads(sys.stdin.readline() or "{}").get("confirm") is True
+    except json.JSONDecodeError:
+        return False
+
+
+def refusal(odax, line, allow_close=True, app=None):
+    """Why OpenDive will not run a command line, or None. Every acting path asks this first."""
+    if line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS:
+        return "err this shortcut quits, closes or deletes; not sent"
+    if line.startswith(("set ", "type ")) and TERMINAL.search(target_label(odax, line)):
+        return "err OpenDive does not type into terminals"
+    if not allow_close and closes(odax, line):
+        return "err not pressed: the owner did not ask to close, cancel or remove anything"
+    if commits(odax, line):
+        if not confirm(app, line):
+            return "err not done: the owner did not click Confirm"
+        odax.q("arm")  # the click on Confirm is the owner's own input, not a takeover
+    return None
+
+
 POOL = ThreadPoolExecutor(4)
 FLEET_WAIT_S = 90  # a tell can make two 30s CLI calls
 
 
 def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpoint=MODEL, stop=None, fleet=None,
-        tools=None, allow_close=True):
+        tools=None, allow_close=True, app=None):
     """Streams one reply, running each command line the moment it is complete.
     `stop()` turning true cuts the reply off; its remaining lines never run.
     With a fleet, `say` lines print at once and fleet commands run in worker threads;
@@ -503,17 +551,14 @@ def act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, endpo
                 if verbose:
                     print(f'  {now - t0:6.3f}s say "{m[1]}" -> ok', file=sys.stderr)
             elif odax and CMD.match(line):
-                denied = line.startswith("key ") and shortcut(line.split(None, 1)[1]) in DENIED_KEYS
-                terminal = line.startswith(("set ", "type ")) and TERMINAL.search(target_label(odax, line))
-                closing = not allow_close and closes(odax, line)
-                res = "err this shortcut quits, closes or deletes; not sent" if denied else \
-                    "err OpenDive does not type into terminals" if terminal else \
-                    "err not pressed: the owner did not ask to close, cancel or remove anything" if closing else \
-                    (odax.q(line).splitlines() or ["err no reply from odax"])[0]
+                res = refusal(odax, line, allow_close, app) or (odax.q(line).splitlines() or ["err no reply from odax"])[0]
                 now = time.perf_counter()
                 log.append({"t": round(now - t0, 3), "turn": turn, "cmd": line, "res": res})
                 if verbose:
                     print(f"  {now - t0:6.3f}s {line} -> {res}", file=sys.stderr)
+                if res.startswith("err stopped"):
+                    end = TAKEN_OVER  # the owner has the mouse or keyboard: nothing more runs
+                    break
             elif line in ("done", "check") or line.startswith("fail") or (stop and line == "wait"):
                 end = line
                 info["decided_s"] = round(time.perf_counter() - ts, 3)
@@ -554,7 +599,9 @@ def listen(app, feed, odax, model, effort, max_tokens, t0, log, turns, verbose):
         ran = "\n".join(f"{e['cmd']} -> {e['res']}" for e in log if "cmd" in e) or "(none)"
         prompt = PARTIAL.format(app=app, heard=f"\"{heard}\"", ran=ran, tree=odax.render())
         *_, info = act([{"role": "user", "content": prompt}], odax, model, effort, max_tokens, t0, turn, log,
-                       verbose, endpoint=LISTEN, stop=feed.complete)
+                       verbose, endpoint=LISTEN, stop=feed.complete, app=app)
+        if any(str(e.get("res", "")).startswith("err stopped") for e in log):
+            break
         info["heard"] = heard
         turns.append(info)
         turn += 1
@@ -572,6 +619,8 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     odax = odax or (Odax(app, f"/tmp/odrun-{os.getpid()}.sock", window) if app else None)
     log, turns, status = [], [], "max_turns"
     first = 0
+    if odax:
+        odax.q("arm")  # from here, the owner touching the mouse or keyboard stops every action
     if feed:
         goal = feed.goal
         feed.start()
@@ -623,8 +672,11 @@ def run(app, goal, model, effort, max_turns=4, max_tokens=2048, odax=None, windo
     messages = [{"role": "user", "content": content}]
     try:
         for turn in range(first, first + max_turns):
+            if any(str(e.get("res", "")).startswith("err stopped") for e in log):
+                status = TAKEN_OVER
+                break
             reply, end, expect, info = act(messages, odax, model, effort, max_tokens, t0, turn, log, verbose, fleet=fleet,
-                                           tools=tools, allow_close=not (fleet or SERVING) or asks_close(goal))
+                                           tools=tools, allow_close=not (fleet or SERVING) or asks_close(goal), app=app)
             turns.append(info)
             settle_fleet(log, t0, verbose)
             if odax:
