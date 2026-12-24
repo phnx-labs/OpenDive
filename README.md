@@ -36,8 +36,9 @@ open app/build/OpenDive.app --env CEREBRAS_API_KEY="$CEREBRAS_API_KEY"
 Hold Command+Shift+Space, say what you want, and let go, or click the menu-bar
 icon and say or type one request (right-click it for the menu). Tap the
 shortcut once to listen all the time: a sentence that starts with "Dive" is a
-request ("Dive, what is this page about?"), and so is your answer when OpenDive
-asks a question; other speech in the room is ignored. Tap it again or press
+request ("Dive, what is this page about?"). So is anything said in the 8
+seconds after turning it on, after "Dive" said alone, or after OpenDive asks a
+question; other speech in the room is ignored. Tap it again or press
 Escape twice to stop. The app in front
 is the one OpenDive acts on. An orb at the top right of the screen shows what
 it heard, each command as it runs, and the time from letting go to done; it

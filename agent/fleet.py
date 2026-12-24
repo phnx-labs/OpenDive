@@ -88,17 +88,21 @@ TOOLS = [
 ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respond to|answer|write to|"
                        r"send\s+(\S+\s+){1,4}(a\s+)?(note|message|reply)|say (yes|no) to|"
                        r"let\s+(?!(me|us)\b)(\S+\s+){1,4}know|go ahead|approve|proceed)\b", re.I)
-# "Get them going": continue the agents idle at their prompt. Blocked ones are never approved this way.
-ASKS_RESUME = re.compile(r"\b(get (them|it|those|these|all|everything|the \w+( \w+)?) (going|moving|started|unstuck)|"
-                         r"continue|resume|unblock|unstick|nudge|keep (them |it )?going|carry on|kick (them|it) off)\b",
-                         re.I)
+# "Get them going": continue the agents idle at their prompt, only with RESUME_TEXT and only those active
+# in the last day. The resume word must be about the agents themselves: "continue reading all of this
+# article" and "resume the video, they said it's fine" are not. Blocked ones are never approved this way.
+AGENTS = r"(them|those|these|everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle)? (agents?|sessions?)|" \
+         r"(the |my |those |these )?(idle )?(agents?|sessions?)( going)?)"
+ASKS_RESUME = re.compile(rf"\b((get|keep|kick) {AGENTS} (going|moving|started|unstuck|off)|"
+                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) {AGENTS})\b", re.I)
 RESUME_TEXT = "Continue where you left off."
-AGENT_WORDS = re.compile(r"\b(them|those|these|they|agents?|sessions?|idle|all|everyone|every one)\b", re.I)
 
 
 def asks_resume(goal):
-    """Continue the idle agents: a resume word about agents ("continue the video" is not)."""
-    return bool(ASKS_RESUME.search(goal or "") and AGENT_WORDS.search(goal or ""))
+    """Continue the idle agents: a resume word whose object is the agents ("continue the video" is not)."""
+    return bool(ASKS_RESUME.search(goal or ""))
+
+
 ASKS_DISPATCH = re.compile(r"\b(start|spin up|fire up|launch|dispatch|kick (it |this )?off|new agent|"
                            r"(have|get) (a|an|another)( new)? agent|set up an agent|(run|start) (a )?(new )?session|"
                            r"run (this|it) on)\b", re.I)
@@ -196,8 +200,8 @@ class Fleet:
         """Whether the goal names this agent: a goal keyword in its title. A last line that merely
         mentions the topic (a manager summarizing another agent) does not count."""
         r = self.refs[ref]
-        if asks_resume(self.goal) and r.get("state") == "idle":
-            return True  # "get them going" names every idle agent; a blocked one must be named
+        if asks_resume(self.goal) and r.get("state") == "idle" and age_s(r) < RECENT_S:
+            return True  # "get them going" names every agent idle since yesterday; a blocked one must be named
         title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (r.get("title") or "").lower()))
         return bool(title & (set(keywords(self.goal).split()) - GENERIC))
 
@@ -242,6 +246,8 @@ class Fleet:
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
+            if asks_resume(self.goal) and not ASKS_TELL.search(self.goal) and m[2].strip() != RESUME_TEXT:
+                return f'err not sent: to get agents going, the message is exactly "{RESUME_TEXT}"'
             if PLACEHOLDER.match(m[2].strip()):
                 return "err not sent: the message must be what the owner wants said"
             if not self.named(m[1]):
