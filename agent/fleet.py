@@ -93,10 +93,12 @@ ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respo
 # article" and "resume the video, they said it's fine" are not. Blocked ones are never approved this way.
 AGENTS = r"(everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle)? (agents?|sessions?)|" \
          r"(the |my |those |these )?(idle )?(agents?|sessions?))"
-# A bare pronoun is the agents only as "get them going", or as the whole object at the end:
-# "continue them" yes, "continue those edits in Pages" no.
+# A bare pronoun is the agents only as "get them going"; after continue/resume the agents must end
+# the clause: "continue them" and "resume the agents, then report" yes, "continue those edits in
+# Pages" and "resume the agents tab in Slack" no.
+END = r"(?=\W*$|\s*[,.;:!?]|\s+(and|please|now|again|too|for me|so|then|going|back|up)\b)"
 ASKS_RESUME = re.compile(rf"\b((get|keep|kick) ({AGENTS}|them|those|these) (going|moving|started|unstuck|off)\b|"
-                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}\b|them( all)?\W*$))",
+                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}|them( all)?){END})",
                          re.I)
 RESUME_TEXT = "Continue where you left off."
 
