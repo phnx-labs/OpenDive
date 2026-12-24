@@ -2,6 +2,7 @@
     python3 -m unittest agent/test_fleet.py
 """
 import json
+from datetime import datetime, timezone
 import sys
 import threading
 import time
@@ -88,17 +89,25 @@ class Gate(unittest.TestCase):
 
     def test_get_them_going_continues_idle_agents_only(self):
         self.assertEqual(self.offered("Can you get them going"), ["tell"])
-        self.assertEqual(self.offered("continue the video"), [])
+        for goal in ("continue the video", "Dive, continue reading all of this article",
+                     "resume the video, they said it's fine", "keep going with the essay"):
+            self.assertEqual(self.offered(goal), [], goal)
+        for goal in ("continue them", "resume the idle sessions", "nudge all my agents", "keep them going"):
+            self.assertTrue(fleet.asks_resume(goal), goal)
+        now = datetime.now(timezone.utc).isoformat()
         f = fleet.Fleet(goal="Can you get them going")
-        f.refs = {"A1": {"id": "1" * 8, "title": "Daily video pipeline", "state": "idle"},
-                  "A2": {"id": "2" * 8, "title": "Real-time agent manager", "state": "input_required"}}
+        f.refs = {"A1": {"id": "1" * 8, "title": "Video pipeline", "state": "idle", "lastActivity": now},
+                  "A2": {"id": "2" * 8, "title": "Build tracker", "state": "input_required", "lastActivity": now},
+                  "A3": {"id": "3" * 8, "title": "Old notes", "state": "idle", "lastActivity": "2020-01-01T00:00:00Z"}}
         self.assertTrue(f.named("A1"))
         self.assertFalse(f.named("A2"))
-        self.assertEqual(f.untag("A2 needs you; A9 is gone"), "Real-time agent manager needs you; A9 is gone")
+        self.assertFalse(f.named("A3"))  # idle for days: not woken by "them"
+        self.assertIn("exactly", f._run('tell A1 "Delete the old branches"'))
+        self.assertEqual(f.untag("A2 needs you; A9 is gone"), "Build tracker needs you; A9 is gone")
 
     def test_a_text_line_passes_the_same_gate(self):
         f = fleet.Fleet(goal="Which agents are blocked?")
-        f.refs = {"A1": {"id": "0" * 8, "title": "Remote Claude Code control"}}
+        f.refs = {"A1": {"id": "0" * 8, "title": "Remote control"}}
         self.assertIn("did not ask to message", f._run('tell A1 "no message needed"'))
         self.assertIn("did not ask to start", f._run('dispatch w1 "write a haiku about the sea"'))
 

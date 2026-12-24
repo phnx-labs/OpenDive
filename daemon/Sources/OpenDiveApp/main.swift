@@ -906,6 +906,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         listener.onPartial = { [weak self] text in
             guard let self, !self.runner.busy else { return }
+            if self.listening && self.listener.continuous { self.armGiveUp() }  // a click's request is still coming
             if self.listener.continuous && (self.lines.last.map { !$0.hasPrefix("Listening") } ?? true) { self.lines = [] }
             self.say("Listening: \(text)", linger: self.listener.continuous ? 3 : nil)
         }
@@ -1083,17 +1084,24 @@ final class App: NSObject, NSApplicationDelegate {
             log("click: listening for one request")
             say("Listening… or type")
             overlay.expand()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, self.listening, !self.runner.busy else { return }
-                self.endClickListening()
-                self.say("Didn't hear anything", linger: 2)
-            }
-            giveUp = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+            armGiveUp()
         } catch {
             log("listen failed: \(error.localizedDescription)")
             say(error.localizedDescription, linger: 6)
         }
+    }
+
+    /// A click's listening ends 8s after the click or after the last words heard, so a request
+    /// still being spoken is never cut off.
+    func armGiveUp() {
+        giveUp?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.listening, !self.runner.busy else { return }
+            self.endClickListening()
+            self.say("Didn't hear anything", linger: 2)
+        }
+        giveUp = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
     }
 
     func endClickListening() {
