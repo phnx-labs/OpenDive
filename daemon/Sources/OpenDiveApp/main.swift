@@ -469,13 +469,14 @@ final class Level {
 
     func reset() { lock.lock(); peak = 0; buffers = 0; loudAt = .distantPast; lock.unlock() }
 
-    /// A buffer counts as speech when it reaches a quarter of the loudest one so far.
+    /// A buffer counts as speech when it reaches a tenth of the loudest one so far, low enough
+    /// that a word trailing off still counts.
     func add(_ buf: AVAudioPCMBuffer) {
         var p: Float = 0
         if let ch = buf.floatChannelData?[0] { for i in 0..<Int(buf.frameLength) { p = max(p, abs(ch[i])) } }
         lock.lock()
         peak = max(peak, p)
-        if p >= max(0.01, peak / 4) { loudAt = Date() }
+        if p >= max(0.01, peak / 10) { loudAt = Date() }
         buffers += 1
         lock.unlock()
     }
@@ -1070,7 +1071,6 @@ final class App: NSObject, NSApplicationDelegate {
         overlay.expand()
     }
 
-    /// The stop button and Escape twice: stop the request, or else stop listening.
     /// Takes the Confirm button down and forgets its timer.
     func endAsk() {
         confirmTimer?.cancel()
@@ -1078,6 +1078,7 @@ final class App: NSObject, NSApplicationDelegate {
         overlay.endAsk()
     }
 
+    /// The stop button and Escape twice: stop the request, or else stop listening.
     func stop() {
         endAsk()
         if runner.busy { runner.stop(); say("Stopped", linger: 2) }

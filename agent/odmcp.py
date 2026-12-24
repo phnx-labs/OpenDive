@@ -11,7 +11,8 @@ Speaks MCP over stdio (newline-delimited JSON-RPC 2.0) with three tools:
 
 The guards are odrun's: no quit or close shortcuts, no typing into terminals or password
 fields, and no step that odrun's label check takes for sending, buying or publishing (a press
-on Send, Buy, Post and the like, Return in a message field, Command+Return), because only the
+on Send, Buy, Post and the like, typing into a message field with enter, Command+Return; a
+plain Return key is not checked), because only the
 owner's click in the menu-bar app can confirm one. That check reads labels, so it is a
 heuristic, not a guarantee. Unlike menu-bar requests, closing controls are allowed: the
 caller names each step. While the owner is using the mouse or keyboard, `act` and `run`
@@ -117,7 +118,7 @@ class Server:
             result = {"tools": TOOLS}
         elif method == "tools/call":
             name = params.get("name")
-            if name not in {t["name"] for t in TOOLS}:
+            if not isinstance(name, str) or name not in {t["name"] for t in TOOLS}:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
             try:
                 text, failed = self.call(name, params.get("arguments") or {}), False
