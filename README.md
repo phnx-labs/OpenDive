@@ -59,14 +59,15 @@ closes the field.
   hardware input system, and neither do modifier keys alone, so letting go
   of Command+Shift after talking is not a takeover.
 - A step that sends, buys, publishes or approves something (a press on
-  Send, Submit, Buy, Pay, Checkout, Post, Merge and similar, Return in a
-  message or reply field, or Command+Return) waits for you to click Confirm beside the orb.
+  Send, Submit, Buy, Pay, Checkout, Post, Merge and similar, typing into a
+  message or reply field with Return, or Command+Return) waits for you to click Confirm beside the orb.
   Only a click from the mouse counts: not your voice, not the model, not an
   Accessibility press from another agent. No click within 30s, the stop
   button or Escape twice means no. A program that already has Accessibility
   permission could still post a hardware-level click; nothing in user space
   prevents that. The check reads labels, so it is a heuristic: a send
-  button with an unusual label gets through.
+  button with an unusual label, or a bare `key return` after `set`, gets
+  through.
 - odax never types into a password field (`AXSecureTextField`), with `set`,
   `type` or `key`.
 - The app keeps one `odrun.py --serve` process and one odax per running app warm,
