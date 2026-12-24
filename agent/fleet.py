@@ -99,7 +99,7 @@ AGENTS = r"(everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle
 # stopped" yes; "resume the agents tab in Slack", "...dashboard" or "...' tab" no. An unknown next
 # word fails safe: no agent is messaged.
 AFTER_AGENTS = r"(?=\W*$|\s*[,.;:!?—–-]|\s+(and|then|please|that|who|which|from|since|on|in|for|with|now|today|" \
-               r"yesterday|again|too|so|going)\b)"
+               r"yesterday|again|too|so|going|up|back|but|if|when|after|until|once|all|idle)\b)"
 ASKS_RESUME = re.compile(rf"\b((get|keep|kick) ({AGENTS}|them|those|these) (going|moving|started|unstuck|off)\b|"
                          rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}{AFTER_AGENTS}|(all of )?them( all)?\W*$))",
                          re.I)
