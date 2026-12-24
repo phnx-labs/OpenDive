@@ -47,7 +47,24 @@ closes the field.
 - Speech becomes text with Apple's recognizer, on device when the Mac
   supports it (the overlay says when it falls back to Apple's servers). The
   whole goal is sent once you let go; experiment 13 found that faster than
-  acting on partial speech for everything but opening a result.
+  acting on partial speech for everything but opening a result. If the
+  transcript has not changed for 0.26s when you let go, you paused before
+  releasing and it is sent at once; otherwise the app waits up to 1.2s for
+  Apple's final transcript. The log records how long each took
+  (`transcript ready N ms after letting go`).
+- Touching the mouse or keyboard while a request runs stops it: odax refuses
+  every further action and the overlay says "Stopped: you took over".
+  OpenDive's own keystrokes do not count; they never pass through the
+  hardware input system.
+- A step that sends, buys, publishes or approves something (a press on
+  Send, Submit, Buy, Pay, Checkout, Post, Merge and similar, or Return in a
+  message or reply field) waits for you to click Confirm beside the orb.
+  Only a click from the mouse counts: not your voice, not the model, not an
+  Accessibility press from another agent. No click within 30s, the stop
+  button or Escape twice means no. A program that already has Accessibility
+  permission could still post a hardware-level click; nothing in user space
+  prevents that.
+- odax never types into a password field (`AXSecureTextField`).
 - The app keeps one `odrun.py --serve` process and one odax per running app warm,
   so a request pays no process start or TLS setup.
 - macOS asks for Accessibility, Microphone and Speech Recognition on first
@@ -141,6 +158,17 @@ OpenDive asks how close open components can get.
   python3 agent/odrun.py --app Calculator --fleet --task "Which agent is on the agent manager? Also work out 17 x 23 in Calculator."
   ```
 
+- **MCP server for coding agents** (`agent/odmcp.py`): Claude Code, Codex
+  or any MCP client can read an app's tree (`screen`), run one command
+  (`act`) or hand OpenDive a whole goal (`run`, needs `CEREBRAS_API_KEY`).
+  The same guards apply, and with no menu-bar app to click Confirm, steps
+  that send or buy are refused. While you are using the mouse or keyboard
+  (input in the last 1.5s), `act` and `run` refuse.
+
+  ```bash
+  claude mcp add opendive -- python3 /path/to/open-dive/agent/odmcp.py
+  ```
+
 ### Planned or experimental
 
 None of these works end to end yet.
@@ -168,7 +196,7 @@ None of these works end to end yet.
   over a Unix socket and HTTPS calls.
 - **Overlay window:** `odstream` parses overlay commands (`circle`, `line`,
   `label`), but nothing draws them.
-- **Inkling 2 Mini, safety gates and action log:** not tested or built.
+- **Inkling 2 Mini and an action log:** not tested or built.
 
 ## Benchmarks
 
@@ -297,21 +325,27 @@ app allowlist. So far OpenDive's own odax daemon covers Accessibility
 access and actions, and computer-cli appears as a baseline contestant in
 the benchmarks.
 
-## Safety gates (planned, not built)
+## Safety gates
 
-Real-time control without turn breaks needs explicit gates. None of these
-exists yet; today the only limits are odax's `--window` scope and the
-benchmark harness refusing to start Skydive unless the Mac has been idle.
-AX labels such as file names and page text go straight into the prompt, so
-treat this as a research harness, not a sandbox.
+Real-time control without turn breaks needs explicit gates. Three are built
+(marked below); the allowlist, the action log and the exfiltration rule are
+not. AX labels such as file names and page text go straight into the
+prompt, so treat this as a research harness, not a sandbox.
 
 1. **Human confirmation** before sending a message or email, permanently
    deleting files, spending money, granting permissions, signing in, or
    exposing secrets. The agent pauses and asks; it does not proceed on a timeout.
+   *Built for sending, buying, publishing and approving:* `agent/odrun.py`
+   matches the pressed label (or a message field submitted with Return)
+   and waits for a hardware click on Confirm in the menu-bar app; a timeout
+   is a no. Deleting and closing need the goal to ask for them; quit and
+   close shortcuts are never sent. odax refuses password fields outright.
 2. **Allowlist:** only apps the user explicitly allows. Everything else is
    invisible and cannot be acted on.
 3. **Instant stop:** on-screen Stop, Esc twice within 1 second, and physical
-   mouse or keyboard input overrides the agent immediately.
+   mouse or keyboard input overrides the agent immediately. *Built:* odrun
+   sends `arm` to odax at the start of each request, and any hardware input
+   after it makes every action fail with `err stopped`.
 4. **Action log:** every proposed and executed action, with frame reference,
    timestamp, and confirmation state. Screen video and audio are not stored
    by default; transcripts and action logs stay local unless the user opts in.
@@ -359,7 +393,9 @@ executes locally, which is what `agent/odrun.py` does.
 - [ ] Streaming STT voice path, mid-task steering
 - [ ] Vision fallback in the acting loop for apps without a usable AX tree
 - [ ] Inkling 2 Mini against Small
-- [ ] Safety gate and action log
+- [x] Safety gates: stop on the owner's mouse or keyboard, a hardware click to confirm sending or buying, no typing into password fields
+- [x] MCP server for coding agents (`agent/odmcp.py`)
+- [ ] Action log with confirmation state, and an app allowlist
 - [ ] Cost per hour, and see-to-click latency once frames stream
 
 ## License

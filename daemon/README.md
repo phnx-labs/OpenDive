@@ -42,7 +42,11 @@ so a targeted query never pays for a full tree dump.
   visible state.
 
 With `--act`, the daemon also takes `press TARGET`, `set TARGET "text"`,
-`type TARGET "text" [enter]` and `settle MS`. TARGET is `#REF` or
+`type TARGET "text" [enter]` and `settle MS`. `arm` starts a takeover
+watch: after it, any mouse or keyboard input from the hardware makes every
+action fail with `err stopped` until the next `arm` (keys odax posts do not
+count); it replies with how long the hardware has been idle. `set` and
+`type` refuse password fields (`AXSecureTextField`). TARGET is `#REF` or
 `ROLE "LABEL"`; `ROLE ""` is the first unlabeled element of that role.
 `press` does what a click would without a pointer: AXPress, else AXOpen,
 else select, on the element, its children, then up to three ancestors.
