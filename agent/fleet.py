@@ -91,10 +91,13 @@ ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respo
 # "Get them going": continue the agents idle at their prompt, only with RESUME_TEXT and only those active
 # in the last day. The resume word must be about the agents themselves: "continue reading all of this
 # article" and "resume the video, they said it's fine" are not. Blocked ones are never approved this way.
-AGENTS = r"(them|those|these|everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle)? (agents?|sessions?)|" \
-         r"(the |my |those |these )?(idle )?(agents?|sessions?)( going)?)"
-ASKS_RESUME = re.compile(rf"\b((get|keep|kick) {AGENTS} (going|moving|started|unstuck|off)|"
-                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) {AGENTS})\b", re.I)
+AGENTS = r"(everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle)? (agents?|sessions?)|" \
+         r"(the |my |those |these )?(idle )?(agents?|sessions?))"
+# A bare pronoun is the agents only as "get them going", or as the whole object at the end:
+# "continue them" yes, "continue those edits in Pages" no.
+ASKS_RESUME = re.compile(rf"\b((get|keep|kick) ({AGENTS}|them|those|these) (going|moving|started|unstuck|off)\b|"
+                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}\b|them( all)?\W*$))",
+                         re.I)
 RESUME_TEXT = "Continue where you left off."
 
 
@@ -196,11 +199,15 @@ class Fleet:
                          f'last said: {last}')
         return "\n".join(lines) or "(no agent sessions in the last " + self.since + ")"
 
+    def resume_only(self):
+        """"Get them going" and nothing else: then every recently idle agent is meant, with RESUME_TEXT."""
+        return asks_resume(self.goal) and not ASKS_TELL.search(self.goal)
+
     def named(self, ref):
         """Whether the goal names this agent: a goal keyword in its title. A last line that merely
         mentions the topic (a manager summarizing another agent) does not count."""
         r = self.refs[ref]
-        if asks_resume(self.goal) and r.get("state") == "idle" and age_s(r) < RECENT_S:
+        if self.resume_only() and r.get("state") == "idle" and age_s(r) < RECENT_S:
             return True  # "get them going" names every agent idle since yesterday; a blocked one must be named
         title = set(re.findall(r"[a-z0-9][a-z0-9-]*", (r.get("title") or "").lower()))
         return bool(title & (set(keywords(self.goal).split()) - GENERIC))
@@ -246,7 +253,7 @@ class Fleet:
             r = self.refs.get(m[1])
             if not r:
                 return f"err no agent {m[1]} in the list"
-            if asks_resume(self.goal) and not ASKS_TELL.search(self.goal) and m[2].strip() != RESUME_TEXT:
+            if self.resume_only() and m[2].strip() != RESUME_TEXT:
                 return f'err not sent: to get agents going, the message is exactly "{RESUME_TEXT}"'
             if PLACEHOLDER.match(m[2].strip()):
                 return "err not sent: the message must be what the owner wants said"
