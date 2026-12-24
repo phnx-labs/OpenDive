@@ -443,6 +443,7 @@ DENIED_KEYS = {shortcut(k) for k in ("cmd+q", "cmd+w", "cmd+delete", "cmd+shift+
 # Steps that send, buy, publish or approve something for the owner run only after the owner
 # clicks Confirm in the menu-bar app with their own mouse (see `confirm`). A voice, the model or
 # another agent cannot give that click. A `type ... enter` counts when its field writes a message.
+SEND_KEYS = {shortcut(k) for k in ("cmd+return", "cmd+enter")}  # send in Mail, Slack, Messages and most chat apps
 COMMITS = re.compile(r"\b(send|submit|buy|purchase|pay|place order|order now|check ?out|confirm|transfer|publish|"
                      r"post|tweet|approve|merge|deploy|subscribe|donate|book now)\b", re.I)
 MESSAGE_FIELD = re.compile(r"\b(message|reply|comment|chat|compose|tweet|post|email)\b", re.I)
@@ -454,23 +455,59 @@ def commits(odax, line):
     """Whether a command sends, buys, publishes or approves something."""
     if line.startswith("press "):
         return bool(COMMITS.search(target_label(odax, line)))
+    if line.startswith("key "):
+        return shortcut(line.split(None, 1)[1]) in SEND_KEYS
     return line.startswith("type ") and line.endswith(" enter") and bool(MESSAGE_FIELD.search(target_label(odax, line)))
 
 
+class LineReader:
+    """Lines from a file descriptor with a timeout. Python's buffered stdin can hold a line that
+    select() then never reports, so `serve` and `confirm` both read stdin through this."""
+
+    def __init__(self, fd=0):
+        self.fd, self.buf = fd, b""
+
+    def readline(self, timeout=None):
+        """The next line; "" at end of input; None if nothing complete arrives within timeout."""
+        import select
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while b"\n" not in self.buf:
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and (left <= 0 or not select.select([self.fd], [], [], left)[0]):
+                return None
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                line, self.buf = self.buf, b""
+                return line.decode()
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return line.decode() + "\n"
+
+
+STDIN = LineReader()
+_asked = 0
+
+
 def confirm(app, line):
-    """Asks the menu-bar app for the owner's click: one JSON line {"confirm": text} on stdout, one
-    line {"confirm": true or false} back on stdin. Only the app can answer, so outside it (a
-    terminal run, a benchmark, an MCP client) the answer is no. No answer within CONFIRM_WAIT_S is no."""
+    """Asks the menu-bar app for the owner's click: one JSON line {"confirm": text, "id": n} on
+    stdout, one line {"confirm": true or false, "id": n} back on stdin. An answer with another id
+    (a click that came after an earlier ask timed out) is dropped. Only the app can answer, so
+    outside it (a terminal run, a benchmark, an MCP client) the answer is no. No answer within
+    CONFIRM_WAIT_S is no."""
+    global _asked
     if not SERVING:
         return False
-    import select
-    print(json.dumps({"confirm": f"{line} in {app}"}), flush=True)
-    if not select.select([sys.stdin], [], [], CONFIRM_WAIT_S)[0]:
-        return False
-    try:
-        return json.loads(sys.stdin.readline() or "{}").get("confirm") is True
-    except json.JSONDecodeError:
-        return False
+    _asked += 1
+    print(json.dumps({"confirm": f"{line} in {app}", "id": _asked}), flush=True)
+    deadline = time.monotonic() + CONFIRM_WAIT_S
+    while (got := STDIN.readline(deadline - time.monotonic())):
+        try:
+            answer = json.loads(got)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(answer, dict) and answer.get("id") == _asked:
+            return answer.get("confirm") is True
+    return False
 
 
 def refusal(odax, line, allow_close=True, app=None):
@@ -817,13 +854,15 @@ def serve(model, effort):
 
     signal.signal(signal.SIGTERM, stop)
     try:
-        for line in sys.stdin:
+        while line := STDIN.readline():
             try:
                 for (pid, web), old in list(daemons.items()):
                     if not pid_alive(pid):
                         old.close()
                         del daemons[(pid, web)]
                 req = json.loads(line)
+                if "confirm" in req:
+                    continue  # a click that came after its ask timed out; no request, no result
                 key = (req["pid"], bool(req.get("web")))
                 odax = daemons.get(key)
                 if odax is None or odax.proc.poll() is not None:

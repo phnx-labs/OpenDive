@@ -48,23 +48,27 @@ closes the field.
   supports it (the overlay says when it falls back to Apple's servers). The
   whole goal is sent once you let go; experiment 13 found that faster than
   acting on partial speech for everything but opening a result. If the
-  transcript has not changed for 0.26s when you let go, you paused before
-  releasing and it is sent at once; otherwise the app waits up to 1.2s for
-  Apple's final transcript. The log records how long each took
+  microphone heard no speech for the last 0.26s before you let go and the
+  transcript changed after your last sound, it already has every word and
+  is sent at once; otherwise the app waits up to 1.2s for Apple's final
+  transcript. The log records how long each took
   (`transcript ready N ms after letting go`).
 - Touching the mouse or keyboard while a request runs stops it: odax refuses
   every further action and the overlay says "Stopped: you took over".
   OpenDive's own keystrokes do not count; they never pass through the
-  hardware input system.
+  hardware input system, and neither do modifier keys alone, so letting go
+  of Command+Shift after talking is not a takeover.
 - A step that sends, buys, publishes or approves something (a press on
-  Send, Submit, Buy, Pay, Checkout, Post, Merge and similar, or Return in a
-  message or reply field) waits for you to click Confirm beside the orb.
+  Send, Submit, Buy, Pay, Checkout, Post, Merge and similar, Return in a
+  message or reply field, or Command+Return) waits for you to click Confirm beside the orb.
   Only a click from the mouse counts: not your voice, not the model, not an
   Accessibility press from another agent. No click within 30s, the stop
   button or Escape twice means no. A program that already has Accessibility
   permission could still post a hardware-level click; nothing in user space
-  prevents that.
-- odax never types into a password field (`AXSecureTextField`).
+  prevents that. The check reads labels, so it is a heuristic: a send
+  button with an unusual label gets through.
+- odax never types into a password field (`AXSecureTextField`), with `set`,
+  `type` or `key`.
 - The app keeps one `odrun.py --serve` process and one odax per running app warm,
   so a request pays no process start or TLS setup.
 - macOS asks for Accessibility, Microphone and Speech Recognition on first

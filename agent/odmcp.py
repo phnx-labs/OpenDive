@@ -9,13 +9,16 @@ Speaks MCP over stdio (newline-delimited JSON-RPC 2.0) with three tools:
   act     one odax command line (press, set, type, key, open) through odrun's guards
   run     a whole goal through odrun's model loop; needs CEREBRAS_API_KEY
 
-The guards are odrun's: no quitting or closing shortcuts, no typing into terminals or
-password fields, and nothing that sends, buys or publishes, because only the owner's
-click in the menu-bar app can confirm that. While the owner is using the mouse or
-keyboard, `act` and `run` refuse; during a `run`, the owner touching either stops it.
-Standard library only, like odrun.
+The guards are odrun's: no quit or close shortcuts, no typing into terminals or password
+fields, and no step that odrun's label check takes for sending, buying or publishing (a press
+on Send, Buy, Post and the like, Return in a message field, Command+Return), because only the
+owner's click in the menu-bar app can confirm one. That check reads labels, so it is a
+heuristic, not a guarantee. Unlike menu-bar requests, closing controls are allowed: the
+caller names each step. While the owner is using the mouse or keyboard, `act` and `run`
+refuse; during a `run`, the owner touching either stops it. Standard library only, like odrun.
 """
 
+import itertools
 import json
 import os
 import sys
@@ -25,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import odrun  # noqa: E402
 
 PROTOCOL = "2025-06-18"
+SUPPORTED = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 IDLE_MS = 1500  # the owner counts as using the Mac if they touched it this recently
 
 TOOLS = [
@@ -52,12 +56,13 @@ TOOLS = [
 class Server:
     def __init__(self):
         self.daemons = {}
+        self.socks = itertools.count()
 
     def odax(self, app, web):
         key = (app, bool(web))
         d = self.daemons.get(key)
         if d is None or d.proc.poll() is not None:
-            d = self.daemons[key] = odrun.Odax(app, f"/tmp/odmcp-{os.getpid()}-{len(self.daemons)}.sock", web=bool(web))
+            d = self.daemons[key] = odrun.Odax(app, f"/tmp/odmcp-{os.getpid()}-{next(self.socks)}.sock", web=bool(web))
         d.q("refresh")
         return d
 
@@ -67,6 +72,8 @@ class Server:
         return float(reply.split("ms")[0]) < IDLE_MS
 
     def call(self, name, a):
+        if not isinstance(a, dict):
+            raise ValueError("arguments must be an object")
         if not isinstance(a.get("app"), str) or not a["app"].strip():
             raise ValueError("app is required")
         try:
@@ -92,26 +99,32 @@ class Server:
             out = odrun.run(a["app"], str(a.get("goal", "")), "inkling-2-small", "low", odax=odax, verbose=False)
             return json.dumps({k: out[k] for k in ("status", "said", "total_s", "actions")} |
                               {"steps": [f"{e['cmd']} -> {e['res']}" for e in out["log"] if "cmd" in e]})
-        raise ValueError(f"unknown tool {name}")
+        raise ValueError(f"unknown tool {name}")  # handle() checks names first
 
     def handle(self, msg):
         """The response to one JSON-RPC message, or None for a notification."""
         method, mid = msg.get("method"), msg.get("id")
-        if mid is None:
-            return None
+        if mid is None or method is None:
+            return None  # a notification, or a response to a request we never send
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         if method == "initialize":
-            result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion") or PROTOCOL,
+            asked = params.get("protocolVersion")
+            result = {"protocolVersion": asked if asked in SUPPORTED else PROTOCOL,
                       "capabilities": {"tools": {}}, "serverInfo": {"name": "opendive", "version": "0.1"}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":
-            p = msg.get("params") or {}
+            name = params.get("name")
+            if name not in {t["name"] for t in TOOLS}:
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
             try:
-                text, failed = self.call(p.get("name"), p.get("arguments") or {}), False
+                text, failed = self.call(name, params.get("arguments") or {}), False
             except ValueError as e:
                 text, failed = str(e), True
+            except (Exception, SystemExit) as e:  # a dead odax or a failed model call is a result, not a crash
+                text, failed = f"{type(e).__name__}: {e}", True
             result = {"content": [{"type": "text", "text": text}], "isError": failed}
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"no method {method}"}}
