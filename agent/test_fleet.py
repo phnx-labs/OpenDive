@@ -101,7 +101,8 @@ class Gate(unittest.TestCase):
                      "Can you get them going", "continue them all.", "wake up the agents and tell me",
                      "resume my sessions please", "unblock the agents, then report",
                      "resume the agents that stopped", "resume all the agents that are idle",
-                     "continue the agents on the task", "resume all of them", "resume the agents from yesterday",
+                     "continue the agents on the task", "resume all of them", "resume the agents from yesterday", "wake the agents up",
+                     "resume the agents but not the blocked ones", "resume the agents idle since yesterday",
                      "continue the agents — go"):
             self.assertTrue(fleet.asks_resume(goal), goal)
         now = datetime.now(timezone.utc).isoformat()
