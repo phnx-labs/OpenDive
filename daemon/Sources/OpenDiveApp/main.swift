@@ -833,17 +833,23 @@ final class App: NSObject, NSApplicationDelegate {
     var lastGoal = ""
     var lastEscape = Date.distantPast
     var confirmTimer: DispatchWorkItem?
+    var statusMenu = NSMenu()
+    var recordingSince = Date()
+    var giveUp: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
+        status.button?.target = self
+        status.button?.action = #selector(statusClicked)
+        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         let menu = NSMenu()
-        menu.addItem(withTitle: "Hold ⇧⌘Space to talk, or tap it to listen all the time", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Click to talk or type; hold ⇧⌘Space to talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Type a request…", action: #selector(typeRequest), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: keyStatus(), action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Quit OpenDive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        status.menu = menu
+        statusMenu = menu
 
         lastOther = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
@@ -885,6 +891,7 @@ final class App: NSObject, NSApplicationDelegate {
         overlay.onSubmit = { [weak self] text in
             guard let self else { return false }
             if self.runner.busy { self.say("Still working on the last request; stop it first", linger: 3); return false }
+            if self.listening && self.listener.continuous { self.endClickListening() }
             let front = NSWorkspace.shared.frontmostApplication
             self.target = front?.processIdentifier == getpid() ? self.lastOther : front
             self.released = Date()
@@ -974,6 +981,7 @@ final class App: NSObject, NSApplicationDelegate {
         do {
             try listener.start()
             listening = true
+            recordingSince = Date()
             log("recording")
             say("Listening\(listener.onDevice ? "" : " (Apple server recognition)")…")
         } catch {
@@ -996,6 +1004,8 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func stopAlways() {
+        giveUp?.cancel()
+        listening = false  // a click's listening runs in the same continuous mode
         listener.stopContinuous()
         status.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "OpenDive")
         lines = []
@@ -1014,16 +1024,67 @@ final class App: NSObject, NSApplicationDelegate {
         submit(text)
     }
 
+    /// The microphone can take most of a second to start (0.81s with EarPods after hours idle),
+    /// so a short hold may end before any audio arrives: keep recording until 0.6s are captured.
     func stopListening() {
         guard listening else { return }
         listening = false
         released = Date()
         overlay.refresh()
-        listener.stop { [weak self] text in
-            guard let self else { return }
-            log(String(format: "transcript ready %.0f ms after letting go", Date().timeIntervalSince(self.released) * 1000))
-            self.submit(text)
+        let tail = max(0, 0.6 - Date().timeIntervalSince(recordingSince))
+        DispatchQueue.main.asyncAfter(deadline: .now() + tail) { [weak self] in
+            self?.listener.stop { text in
+                guard let self else { return }
+                log(String(format: "transcript ready %.0f ms after letting go", Date().timeIntervalSince(self.released) * 1000))
+                self.submit(text)
+            }
         }
+    }
+
+    /// The menu-bar icon: a click starts listening for one request and opens the field to
+    /// type one instead, like Siri; a click while it listens or works stops it. Right-click
+    /// or Control-click shows the menu.
+    @objc func statusClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            status.menu = statusMenu
+            status.button?.performClick(nil)
+            status.menu = nil
+            return
+        }
+        if runner.busy || listening || listener.continuous { stop(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        target = front?.processIdentifier == getpid() ? lastOther : front
+        lines = []
+        do {
+            try listener.startContinuous { [weak self] text in
+                guard let self, self.listening else { return }
+                self.endClickListening()
+                self.released = Date()
+                self.submit(text)
+            }
+            listening = true
+            log("click: listening for one request")
+            say("Listening… or type")
+            overlay.expand()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.listening, !self.runner.busy else { return }
+                self.endClickListening()
+                self.say("Didn't hear anything", linger: 2)
+            }
+            giveUp = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+        } catch {
+            log("listen failed: \(error.localizedDescription)")
+            say(error.localizedDescription, linger: 6)
+        }
+    }
+
+    func endClickListening() {
+        giveUp?.cancel()
+        listening = false
+        listener.stopContinuous()
+        overlay.refresh()
     }
 
     func submit(_ text: String, spoken: Bool = true) {
@@ -1083,7 +1144,7 @@ final class App: NSObject, NSApplicationDelegate {
         endAsk()
         if runner.busy { runner.stop(); say("Stopped", linger: 2) }
         else if listener.continuous { stopAlways() }
-        else if listening { listening = false; listener.stopContinuous(); say("Stopped listening", linger: 2) }
+        else if listening { giveUp?.cancel(); listening = false; listener.stopContinuous(); say("Stopped listening", linger: 2) }
     }
 }
 
