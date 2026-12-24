@@ -36,10 +36,10 @@ import Foundation
 // TARGET is `#REF` or `ROLE "LABEL"` (exact label first, then substring, as find;
 // `ROLE ""` is the first unlabeled element of that role).
 //   settle MS            run the observer until no AX change for MS (max 1s), then flush
-//   arm                  start a takeover watch: after it, any mouse or keyboard input from
+//   arm                  start a takeover watch: after it, any mouse input or key press from
 //                        the hardware makes every action fail with `err stopped`, until the
 //                        next `arm`. Replies with how long the hardware has been idle.
-// `set` and `type` refuse password fields (AXSecureTextField), so a model never types a secret.
+// `set`, `type` and `key` refuse password fields (AXSecureTextField), so a model never types a secret.
 // Several commands may be sent at once, one per line; replies are concatenated.
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -169,9 +169,10 @@ func openURL(pid: pid_t, _ raw: String) -> String? {
 }
 
 /// Milliseconds since the last mouse or keyboard input from the hardware. Keys odax posts to a
-/// process do not count: they never pass through the HID system.
+/// process do not count: they never pass through the HID system. Neither do modifier keys on
+/// their own, so letting go of Command+Shift after the hold-to-talk shortcut is not a takeover.
 func hardwareIdleMs() -> Double {
-    let kinds: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+    let kinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                 .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
     return kinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()! * 1000
 }
@@ -186,6 +187,18 @@ func takenOver() -> Bool {
 }
 
 func secure(_ n: Node) -> Bool { n.role == "AXSecureTextField" || n.subrole == "AXSecureTextField" }
+
+/// Whether the app's focused element is a password field, where a `key` would type a secret.
+func focusIsSecure(_ tree: AXTree) -> Bool {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(tree.app, "AXFocusedUIElement" as CFString, &v) == .success,
+          let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return false }
+    return ["AXRole", "AXSubrole"].contains { name in
+        var r: CFTypeRef?
+        AXUIElementCopyAttributeValue(v as! AXUIElement, name as CFString, &r)
+        return (r as? String) == "AXSecureTextField"
+    }
+}
 
 func handle(_ tree: AXTree, _ text: String) -> String {
     text.split(separator: "\n").map { handleLine(tree, String($0)) }.joined()
@@ -247,6 +260,7 @@ func handleLine(_ tree: AXTree, _ line: String) -> String {
     case "key":
         guard acting else { return "err actions are off, serve with --act\n" }
         if takenOver() { return "err stopped: the owner used the mouse or keyboard\n" }
+        if focusIsSecure(tree) { return "err OpenDive does not type into password fields\n" }
         guard tok.count == 2, let spec = pressShortcut(pid: tree.pid, spec: tok[1]) else {
             return "err usage: key [cmd+][shift+][option+][ctrl+]KEY, e.g. key cmd+t\n"
         }
