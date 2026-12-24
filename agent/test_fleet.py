@@ -93,13 +93,16 @@ class Gate(unittest.TestCase):
                      "resume the video, they said it's fine", "keep going with the essay",
                      "continue those edits in Pages", "Resume these tabs", "resume the agents tab in Slack",
                      "continue them in Pages", "continue them and then edit the video", "nudge them back to the doc",
-                     "resume them, the photos I mean", "resume the sessions list"):
+                     "resume them, the photos I mean", "resume the sessions list",
+                     "resume the agents' tab", "resume the agents dashboard", "resume the agents Slack channel",
+                     "restart the agents service", "continue the agents video"):
             self.assertEqual(self.offered(goal), [], goal)
         for goal in ("continue them", "resume the idle sessions", "nudge all my agents", "keep them going",
                      "Can you get them going", "continue them all.", "wake up the agents and tell me",
                      "resume my sessions please", "unblock the agents, then report",
                      "resume the agents that stopped", "resume all the agents that are idle",
-                     "continue the agents on the task", "resume all of them"):
+                     "continue the agents on the task", "resume all of them", "resume the agents from yesterday",
+                     "continue the agents — go"):
             self.assertTrue(fleet.asks_resume(goal), goal)
         now = datetime.now(timezone.utc).isoformat()
         f = fleet.Fleet(goal="Can you get them going")

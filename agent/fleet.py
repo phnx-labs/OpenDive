@@ -94,13 +94,14 @@ ASKS_TELL = re.compile(r"\b(tell(?!\s+(me|us)\b)|ask|message|ping|reply to|respo
 AGENTS = r"(everyone|every one|everybody|(all|each|every)( of)?( the| my)?( idle)? (agents?|sessions?)|" \
          r"(the |my |those |these )?(idle )?(agents?|sessions?))"
 # A bare pronoun is the agents only as "get them going" or as the whole object at the end
-# ("continue them" yes, "continue them and then edit the video" no). The agents may be followed by
-# more words ("resume the agents that stopped"), but not by a screen element they name: "resume the
-# agents tab in Slack" is about a tab.
-NOT_AGENTS = r"(?!\s+(tabs?|pages?|lists?|panels?|panes?|windows?|apps?|views?|channels?|sidebar|folders?|"\
-             r"files?|docs?|threads?|columns?|section)\b)"
+# ("continue them" yes, "continue them and then edit the video" no). After the agents, only the end
+# of the clause or a word that starts a new clause or phrase may follow: "resume the agents that
+# stopped" yes; "resume the agents tab in Slack", "...dashboard" or "...' tab" no. An unknown next
+# word fails safe: no agent is messaged.
+AFTER_AGENTS = r"(?=\W*$|\s*[,.;:!?—–-]|\s+(and|then|please|that|who|which|from|since|on|in|for|with|now|today|" \
+               r"yesterday|again|too|so|going)\b)"
 ASKS_RESUME = re.compile(rf"\b((get|keep|kick) ({AGENTS}|them|those|these) (going|moving|started|unstuck|off)\b|"
-                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}\b{NOT_AGENTS}|(all of )?them( all)?\W*$))",
+                         rf"(continue|resume|unblock|unstick|nudge|restart|wake( up)?) ({AGENTS}{AFTER_AGENTS}|(all of )?them( all)?\W*$))",
                          re.I)
 RESUME_TEXT = "Continue where you left off."
 
